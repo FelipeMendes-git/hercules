@@ -992,6 +992,7 @@ class Controlador:
             or (comeco <= self._janela_ate and not durante_fala)
             or (self._completa_pedido(comeco) and not durante_fala)
         )
+        previa_sem_confirmar = estava_em_espera = False
         if not esperando_voce and self._reconhecedor.tem_modelo_rapido:
             # 1º estágio: o modelo leve, no processador, só procura o nome. A placa de vídeo fica livre.
             previa = await self._loop.run_in_executor(
@@ -1019,12 +1020,13 @@ class Controlador:
                 log.info("Ouvi sem o nome (%.2f s, modelo leve): %s", previa.tempo_s, texto_previa)
                 self._emitir(ev.FalaIgnorada(texto_previa, "não chamou pelo nome"))
                 return
-            self._acordar()  # chamou: voz e Claude Code já começam a carregar, em paralelo
-            if self._quer_saudar():
-                # A saudação é fixa: toca já, enquanto o reconhecimento preciso e o Claude carregam.
-                self._tarefa_saudacao = asyncio.create_task(
-                    self._seguro(self._saudar(com_pedido=bool(deteccao_previa.comando))), name="saudacao"
-                )
+            log.info("Talvez o nome (%.2f s, modelo leve): %s", previa.tempo_s, texto_previa)
+            # Parece o nome: voz e Claude Code já começam a carregar, em paralelo. Mas o modelo leve erra
+            # (uma letra de música vira "Hércules"): só fica acordado se o modelo preciso confirmar o nome,
+            # e só então a saudação toca.
+            previa_sem_confirmar = True
+            estava_em_espera = self._em_espera
+            self._acordar()
         # 2º estágio: o modelo principal transcreve com precisão (carrega antes, se estava em espera).
         self._acordando = not self._reconhecedor.principal_carregado
         self._transcrevendo = True
@@ -1061,6 +1063,13 @@ class Controlador:
             await self._dormir_agora()
             return
         if self._aprovacao is None and await self._tentar_midia(deteccao.comando if deteccao.ativado else texto):
+            return
+        if previa_sem_confirmar and not deteccao.ativado:
+            # O modelo leve achou o nome, o preciso não: alarme falso. Volta como estava e ignora a fala.
+            log.info("Alarme falso (o modelo preciso não ouviu o nome): %s", texto)
+            self._emitir(ev.FalaIgnorada(texto, "não chamou pelo nome"))
+            if estava_em_espera:
+                await self._entrar_em_espera()
             return
 
         if self._aprovacao is not None:

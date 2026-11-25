@@ -319,3 +319,61 @@ def test_com_a_opcao_desligada_o_nome_vale_para_todo_pedido(tmp_path, monkeypatc
         assert turnos == []
 
     _no_loop(controlador, cenario)
+
+
+class _ReconhecedorDoisModelos:
+    """O modelo leve "ouve" uma coisa e o preciso outra."""
+
+    tem_modelo_rapido = True
+    principal_carregado = True
+
+    def __init__(self, leve: str, preciso: str):
+        self.leve, self.preciso = leve, preciso
+
+    def transcrever_rapido(self, *_args):
+        from assistente_local.reconhecimento import Transcricao
+        return Transcricao(self.leve, 0.5, 1.0, 0.01)
+
+    def transcrever(self, *_args):
+        from assistente_local.reconhecimento import Transcricao
+        return Transcricao(self.preciso, 0.6, 1.0, 0.01)
+
+
+@pytest.mark.parametrize(
+    "leve, preciso, acorda",
+    [
+        ("Hércules, os seus olhos.", "Os seus olhos castanhos.", False),  # letra de música: alarme falso
+        ("Erculis, abre o projeto", "Hércules, abre o projeto", True),  # o preciso confirma
+    ],
+)
+def test_so_fica_acordado_se_o_modelo_preciso_confirmar_o_nome(tmp_path, monkeypatch, leve, preciso, acorda):
+    import numpy as np
+    from concurrent.futures import ThreadPoolExecutor
+
+    from assistente_local.audio.segmentador import Fala
+
+    controlador, eventos, _turnos = _pronto(tmp_path, monkeypatch)
+    controlador._em_espera = True
+    controlador._reconhecedor = _ReconhecedorDoisModelos(leve, preciso)
+    controlador._executor_stt = ThreadPoolExecutor(1)
+    acordou: list[bool] = []
+
+    def acordar():
+        acordou.append(True)
+        controlador._em_espera = False
+
+    async def em_espera():
+        controlador._em_espera = True
+
+    monkeypatch.setattr(controlador, "_acordar", acordar)
+    monkeypatch.setattr(controlador, "_entrar_em_espera", em_espera)
+
+    async def cenario():
+        agora = time.monotonic()
+        await controlador._tratar_fala(Fala(np.zeros(16000, np.float32), agora, agora + 1, agora))
+        assert acordou  # o modelo leve achou o nome
+        assert controlador._em_espera is not acorda
+        assert bool(controlador._rascunho) is acorda
+        assert any(isinstance(e, ev.FalaIgnorada) for e in eventos) is not acorda
+
+    _no_loop(controlador, cenario)
