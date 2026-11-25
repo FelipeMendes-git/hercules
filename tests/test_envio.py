@@ -375,5 +375,7 @@ def test_so_fica_acordado_se_o_modelo_preciso_confirmar_o_nome(tmp_path, monkeyp
         assert controlador._em_espera is not acorda
         assert bool(controlador._rascunho) is acorda
         assert any(isinstance(e, ev.FalaIgnorada) for e in eventos) is not acorda
+        if not acorda:  # no alarme falso, a bolinha nem pisca: segue cochilando o tempo todo
+            assert all(e.estado is ev.Estado.ESPERA for e in eventos if isinstance(e, ev.EstadoMudou))
 
     _no_loop(controlador, cenario)

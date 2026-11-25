@@ -263,6 +263,8 @@ class Controlador:
         self._fim_voz = 0.0  # quando a sua última fala terminou (time.monotonic)
         self._tarefa_envio: asyncio.Task | None = None
         self._tratando_fala = False
+        # O modelo leve achou o nome e o preciso ainda está conferindo: a bolinha segue como estava.
+        self._conferindo_nome: ev.Estado | None = None
         # O turno em andamento, para juntar um complemento que chegue logo depois.
         self._texto_turno = ""
         self._inicio_turno = 0.0
@@ -426,6 +428,8 @@ class Controlador:
             return ev.Estado.APROVACAO, self._aprovacao.pergunta
         if self._falando:
             return ev.Estado.FALANDO, ""
+        if self._conferindo_nome is not None:
+            return self._conferindo_nome, self.cfg.ativacao.nome
         if self._acordando:
             return ev.Estado.ACORDANDO, ""
         if self._transcrevendo:
@@ -979,6 +983,19 @@ class Controlador:
                 self._tratando_fala = False
 
     async def _tratar_fala(self, fala: Fala) -> None:
+        try:
+            await self._ouvir_fala(fala)
+        finally:
+            await self._fim_da_conferencia()
+
+    async def _fim_da_conferencia(self) -> None:
+        """O modelo preciso não confirmou o nome que o leve achou: volta a cochilar, sem mostrar nada."""
+        conferindo, self._conferindo_nome = self._conferindo_nome, None
+        if conferindo is ev.Estado.ESPERA:
+            await self._entrar_em_espera()
+        self._atualizar_estado()
+
+    async def _ouvir_fala(self, fala: Fala) -> None:
         if not self._mic_ligado or not self._carregado:
             return
         comeco = fala.inicio_voz or fala.inicio  # quando a voz começou (sem o trecho guardado de antes)
@@ -992,7 +1009,6 @@ class Controlador:
             or (comeco <= self._janela_ate and not durante_fala)
             or (self._completa_pedido(comeco) and not durante_fala)
         )
-        previa_sem_confirmar = estava_em_espera = False
         if not esperando_voce and self._reconhecedor.tem_modelo_rapido:
             # 1º estágio: o modelo leve, no processador, só procura o nome. A placa de vídeo fica livre.
             previa = await self._loop.run_in_executor(
@@ -1024,8 +1040,7 @@ class Controlador:
             # Parece o nome: voz e Claude Code já começam a carregar, em paralelo. Mas o modelo leve erra
             # (uma letra de música vira "Hércules"): só fica acordado se o modelo preciso confirmar o nome,
             # e só então a saudação toca.
-            previa_sem_confirmar = True
-            estava_em_espera = self._em_espera
+            self._conferindo_nome = ev.Estado.ESPERA if self._em_espera else ev.Estado.OUVINDO
             self._acordar()
         # 2º estágio: o modelo principal transcreve com precisão (carrega antes, se estava em espera).
         self._acordando = not self._reconhecedor.principal_carregado
@@ -1055,6 +1070,9 @@ class Controlador:
             log.info("Fala curta ignorada (não parece uma resposta): %s", texto)  # tosse, estalo...
             return
         deteccao = self._detector.detectar(texto)
+        if deteccao.ativado and self._conferindo_nome is not None:
+            self._conferindo_nome = None  # confirmado: agora sim, acordou
+            self._atualizar_estado()
         if durante_fala and parece_eco(texto, texto_falado):
             log.debug("Ignorado (eco da própria voz): %s", texto)
             return
@@ -1064,12 +1082,10 @@ class Controlador:
             return
         if self._aprovacao is None and await self._tentar_midia(deteccao.comando if deteccao.ativado else texto):
             return
-        if previa_sem_confirmar and not deteccao.ativado:
-            # O modelo leve achou o nome, o preciso não: alarme falso. Volta como estava e ignora a fala.
+        if self._conferindo_nome is not None:
+            # O modelo leve achou o nome, o preciso não: alarme falso. Ignora a fala e volta como estava.
             log.info("Alarme falso (o modelo preciso não ouviu o nome): %s", texto)
             self._emitir(ev.FalaIgnorada(texto, "não chamou pelo nome"))
-            if estava_em_espera:
-                await self._entrar_em_espera()
             return
 
         if self._aprovacao is not None:
