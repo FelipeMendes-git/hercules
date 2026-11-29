@@ -73,15 +73,12 @@ def _mesmo_caminho(a: str, b: str) -> bool:
 
 
 def _devolver_memoria_ao_windows() -> None:
-    """Depois de descarregar modelos, devolve ao Windows as páginas de memória que sobraram."""
+    """Depois de descarregar modelos, devolve ao sistema as páginas de memória que sobraram."""
     gc.collect()
-    if os.name != "nt":
-        return
     try:
-        import win32api
-        import win32process
+        from . import plataforma
 
-        win32process.SetProcessWorkingSetSize(win32api.GetCurrentProcess(), -1, -1)
+        plataforma.devolver_memoria()
     except Exception as erro:
         log.debug("Não consegui reduzir a memória em uso: %s", erro)
 

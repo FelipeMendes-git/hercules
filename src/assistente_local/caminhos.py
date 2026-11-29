@@ -24,15 +24,18 @@ def pasta_dados() -> Path:
     Ordem de escolha:
     1. a variável de ambiente ``ASSISTENTE_LOCAL_DADOS``;
     2. uma pasta ``dados`` ao lado do app (modo portátil, usado no desenvolvimento);
-    3. ``%LOCALAPPDATA%\\<ID_APP>``.
+    3. ``%LOCALAPPDATA%\\<ID_APP>`` no Windows, ``$XDG_DATA_HOME/<ID_APP>`` (``~/.local/share``) no Linux.
     """
     valor = os.environ.get(VAR_DADOS)
     if valor:
         pasta = Path(valor).expanduser()
     elif (raiz_app() / "dados").is_dir():
         pasta = raiz_app() / "dados"
-    else:
+    elif sys.platform == "win32":
         base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        pasta = Path(base) / ID_APP
+    else:
+        base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
         pasta = Path(base) / ID_APP
     pasta.mkdir(parents=True, exist_ok=True)
     return pasta

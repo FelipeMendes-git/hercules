@@ -10,6 +10,7 @@ dados/
 
 # Ícone gerado por scripts/gerar_icone.py
 recursos/icone.ico
+recursos/icone.png
 
 # Empacotamento
 build/

@@ -148,6 +148,8 @@ def resumo_falavel(texto: str, max_frases: int = 2, max_caracteres: int = 320) -
 _CODIGO_EM_LINHA = re.compile(r"`([^`\n]+)`")
 _CAMINHO_ABSOLUTO = re.compile(r"(?<![\w`])[A-Za-z]:[\\/][^\s<>\"|?*`'()\[\]{}]*")
 _LINK_DE_ARQUIVO = re.compile(r"\]\((file:///[^)\s]+)\)")
+# Caminhos absolutos do Linux soltos no texto (só pastas comuns, para não pegar "e/ou" e afins).
+_CAMINHO_UNIX = re.compile(r"(?<![\w`:/~.])(?:~|/(?:home|tmp|mnt|media|opt|srv|usr|etc|var|root|run))/[^\s<>\"|?*`'()\[\]{}]*")
 
 
 def encontrar_caminhos(texto: str, base: str | None = None, limite: int = 10) -> list[str]:
@@ -159,14 +161,20 @@ def encontrar_caminhos(texto: str, base: str | None = None, limite: int = 10) ->
     texto = texto or ""
     candidatos = [m.group(1) for m in _CODIGO_EM_LINHA.finditer(texto)]
     candidatos += [m.group().rstrip(".,;:!?") for m in _CAMINHO_ABSOLUTO.finditer(texto)]
-    candidatos += [unquote(urlparse(m.group(1)).path).lstrip("/") for m in _LINK_DE_ARQUIVO.finditer(texto)]
+    if os.name != "nt":
+        candidatos += [m.group().rstrip(".,;:!?") for m in _CAMINHO_UNIX.finditer(texto)]
+    # file:///C:/x no Windows vira C:/x; no Linux file:///home/x continua /home/x.
+    candidatos += [
+        unquote(urlparse(m.group(1)).path).lstrip("/") if os.name == "nt" else unquote(urlparse(m.group(1)).path)
+        for m in _LINK_DE_ARQUIVO.finditer(texto)
+    ]
     achados: list[str] = []
     vistos: set[str] = set()
     for candidato in candidatos:
         candidato = candidato.strip().strip("\"'")
         if not candidato or len(candidato) > 400:
             continue
-        caminho = Path(candidato)
+        caminho = Path(candidato).expanduser() if candidato.startswith("~") else Path(candidato)
         if not caminho.is_absolute():
             # Palavras soltas entre crases (comandos, nomes) não são caminhos.
             if not base or not re.search(r"[\\/.]", candidato) or " " in candidato.strip():
@@ -203,7 +211,7 @@ def _caminho(entrada: dict) -> str:
     return ""
 
 
-# Ferramentas de terminal do Claude Code (no Windows ele costuma usar o PowerShell).
+# Ferramentas de terminal do Claude Code (no Windows ele costuma usar o PowerShell; no Linux, o Bash).
 FERRAMENTAS_DE_COMANDO = ("Bash", "PowerShell")
 
 

@@ -87,7 +87,7 @@ flowchart LR
 
 ## 🚀 Começando
 
-**Requisitos:** Windows 10 ou 11, Python 3.12, uma conta do Claude (Pro ou Max) e, de preferência, placa de vídeo NVIDIA.
+**Requisitos:** Windows 10 ou 11 (ou Linux, veja abaixo), Python 3.12, uma conta do Claude (Pro ou Max) e, de preferência, placa de vídeo NVIDIA.
 
 ```powershell
 # 1. Instale o Claude Code e faça login com a sua conta do Claude
@@ -104,6 +104,39 @@ scripts\iniciar.bat
 ```
 
 Na primeira vez, o app baixa os modelos de voz (~340 MB) e de reconhecimento (~1,6 GB).
+
+### 🐧 No Linux
+
+Testado em Ubuntu/Debian; Fedora e Arch também têm os pacotes no instalador. Funciona em X11 e Wayland.
+
+```bash
+# 1. Claude Code
+curl -fsSL https://claude.ai/install.sh | bash
+claude auth login --claudeai
+
+# 2. Hércules (o instalador pergunta antes de usar o sudo para os pacotes do sistema)
+git clone https://github.com/FelipeMendes-git/hercules.git
+cd hercules
+bash scripts/instalar.sh
+
+# 3. Abra pelo menu de aplicativos, ou:
+bash scripts/iniciar.sh
+```
+
+O que muda em relação ao Windows:
+
+| Recurso | Linux |
+| --- | --- |
+| Microfone e alto-falante | PortAudio (`libportaudio2`), pelo PipeWire/PulseAudio |
+| Voz de reserva | eSpeak NG no lugar da voz do Windows (o Kokoro continua sendo a principal) |
+| Música e volume | `playerctl` (MPRIS: Spotify, VLC, navegadores) e `wpctl`/`pactl` |
+| Ver a tela | X11: direto (`mss`); Wayland: `gnome-screenshot`, `spectacle` ou `grim`. Só a janela ativa: só no X11 |
+| Iniciar com o sistema | `~/.config/autostart/assistenteLocal.desktop` |
+| Placa NVIDIA | o instalador põe o cuBLAS/cuDNN do pip quando acha o `nvidia-smi` |
+| Dados | pasta `dados` do projeto (modo portátil) ou `~/.local/share/assistenteLocal` |
+
+No GNOME, o ícone na bandeja precisa da extensão *AppIndicator* (já vem no Ubuntu). Sem bandeja, o app
+fica na janela e na bolinha.
 
 > 💡 **Quer ajuda para instalar?** Entregue este README para uma IA com acesso ao terminal (o próprio
 > Claude Code, por exemplo) e peça para ela instalar o Hércules para você. Ela consegue seguir os

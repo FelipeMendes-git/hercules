@@ -15,6 +15,7 @@ import logging
 import re
 import shutil
 import subprocess
+import sys
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,7 +41,7 @@ from claude_agent_sdk import (
     tool,
 )
 
-from . import tela
+from . import plataforma, tela
 from .marca import ID_APP, NOME_APP, VERSAO
 from .texto_fala import FERRAMENTAS_DE_COMANDO, descrever_ferramenta
 
@@ -83,7 +84,7 @@ curtas, em português do Brasil, escritas para serem ouvidas (sem código, camin
 ou siglas difíceis de pronunciar). Diga o que você fez ou o que precisa dele.
 {fora_da_fala}
 - Quando criar, salvar ou citar arquivos e pastas, escreva o caminho completo no texto, entre crases (por exemplo \
-`C:\\pasta\\relatorio.pdf`): o app mostra botões para abrir e copiar o caminho. Na linha <falar>, diga só o nome do \
+`{exemplo_caminho}`): o app mostra botões para abrir e copiar o caminho. Na linha <falar>, diga só o nome do \
 arquivo.
 - Quando precisar de uma decisão, faça uma pergunta direta que dê para responder falando.
 - Ações que pedem permissão são perguntadas a ele por voz. Se ele recusar, não tente de novo do mesmo jeito: \
@@ -127,7 +128,11 @@ def instrucoes_de_voz(resumir: bool = False) -> str:
     Vão só no prompt das sessões abertas pelo app (nada é gravado no projeto), então abrir o projeto
     no Claude Code do jeito normal não muda. O tratamento ("mestre") fica só na saudação de abertura.
     """
-    return INSTRUCOES_VOZ.format(app=NOME_APP, fora_da_fala=_ESCREVER_RESUMIDO if resumir else _ESCREVER_NORMALMENTE)
+    return INSTRUCOES_VOZ.format(
+        app=NOME_APP,
+        fora_da_fala=_ESCREVER_RESUMIDO if resumir else _ESCREVER_NORMALMENTE,
+        exemplo_caminho="C:\\pasta\\relatorio.pdf" if sys.platform == "win32" else "/home/voce/pasta/relatorio.pdf",
+    )
 
 
 _ESFORCOS = {"low": "baixo", "medium": "médio", "high": "alto", "xhigh": "muito alto", "max": "máximo"}
@@ -324,7 +329,7 @@ def criar_ferramentas_do_app(acoes: AcoesDoApp) -> list[SdkMcpTool]:
 
     @tool(
         "abrir",
-        "Abre um arquivo ou pasta no PC do usuário com o programa padrão do Windows. Com mostrar_na_pasta, abre a "
+        f"Abre um arquivo ou pasta no PC do usuário com o programa padrão do {plataforma.NOME_SISTEMA}. Com mostrar_na_pasta, abre a "
         "pasta com o arquivo selecionado.",
         {
             "type": "object",
@@ -423,12 +428,13 @@ def resolver_cli(configurado: str) -> tuple[str | None, str]:
         return configurado, f"Claude Code em {configurado}"
     import claude_agent_sdk
 
+    nome_cli = "claude.exe" if sys.platform == "win32" else "claude"
     pasta_sdk = Path(claude_agent_sdk.__file__).parent / "_bundled"
-    embutido = pasta_sdk / "claude.exe"
+    embutido = pasta_sdk / nome_cli
     arquivo_versao = pasta_sdk / "claude.version"
     versao_embutido = _versao(arquivo_versao.read_text(encoding="utf-8")) if arquivo_versao.is_file() else ()
-    local = Path.home() / ".local" / "bin" / "claude.exe"
-    instalado = shutil.which("claude.exe") or (str(local) if local.is_file() else None)
+    local = Path.home() / ".local" / "bin" / nome_cli
+    instalado = shutil.which(nome_cli) or (str(local) if local.is_file() else None)
     versao_instalado: tuple[int, ...] = ()
     if instalado:
         try:
@@ -453,7 +459,11 @@ DICA_LOGIN = (
     "O Claude Code precisa de login. Use o botão “Fazer login” (ou rode  claude auth login --claudeai  num "
     "terminal), entre com a sua conta do Claude e depois clique em “Já fiz login”."
 )
-DICA_INSTALAR = "Não encontrei o Claude Code. Instale pelo PowerShell com:  irm https://claude.ai/install.ps1 | iex"
+DICA_INSTALAR = (
+    "Não encontrei o Claude Code. Instale pelo PowerShell com:  irm https://claude.ai/install.ps1 | iex"
+    if sys.platform == "win32"
+    else "Não encontrei o Claude Code. Instale num terminal com:  curl -fsSL https://claude.ai/install.sh | bash"
+)
 _SINAIS_DE_LOGIN = (
     "not logged in",
     "/login",
@@ -617,11 +627,7 @@ class PonteClaude:
         """
         if not self._cli:
             return False
-        subprocess.Popen(
-            ["cmd.exe", "/c", "start", "Login do Claude Code", "cmd.exe", "/k", self._cli, "auth", "login", "--claudeai"],
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        return True
+        return plataforma.abrir_terminal("Login do Claude Code", [self._cli, "auth", "login", "--claudeai"])
 
 
     def esquecer_permissoes(self) -> None:

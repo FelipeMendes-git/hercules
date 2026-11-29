@@ -32,6 +32,9 @@ from .. import config as cfgmod
 from .. import inicializacao, modelos, pronuncia, voz
 from ..audio import dispositivos
 from ..marca import NOME_APP, NOME_ATIVACAO_PADRAO
+from ..plataforma import NOME_SISTEMA
+
+ROTULO_VOZ_SISTEMA = "Voz do Windows" if NOME_SISTEMA == "Windows" else "Voz do sistema (eSpeak)"
 from ..saudacao import ESTILOS, OCASIOES
 
 log = logging.getLogger(__name__)
@@ -310,8 +313,8 @@ class DialogoConfiguracoes(QDialog):
         a = self._cfg.audio
         aba = QWidget()
         form = QFormLayout(aba)
-        self._microfone = _combo([("", "Padrão do Windows")] + [(n, n) for _, n in dispositivos.listar(True)], a.microfone)
-        self._saida = _combo([("", "Padrão do Windows")] + [(n, n) for _, n in dispositivos.listar(False)], a.saida)
+        self._microfone = _combo([("", f"Padrão do {NOME_SISTEMA}")] + [(n, n) for _, n in dispositivos.listar(True)], a.microfone)
+        self._saida = _combo([("", f"Padrão do {NOME_SISTEMA}")] + [(n, n) for _, n in dispositivos.listar(False)], a.saida)
         self._limiar = _numero(0.2, 0.95, a.limiar_vad, 0.05, 2)
         self._silencio = _numero(300, 3000, a.silencio_fim_ms, 50, 0, " ms")
         self._volume = _numero(0.1, 2.0, a.volume, 0.1, 1)
@@ -336,7 +339,7 @@ class DialogoConfiguracoes(QDialog):
         v = self._cfg.voz
         aba = QWidget()
         form = QFormLayout(aba)
-        self._motor = _combo([("kokoro", "Kokoro (natural, roda no PC)"), ("sapi", "Voz do Windows")], v.motor)
+        self._motor = _combo([("kokoro", "Kokoro (natural, roda no PC)"), ("sapi", ROTULO_VOZ_SISTEMA)], v.motor)
         self._voz_kokoro = _combo(list(voz.VOZES_KOKORO.items()), v.voz)
         vozes_windows = voz.vozes_windows()
         # A config pode guardar só parte do nome ("Daniel"): seleciona a voz completa que contém esse nome.
@@ -351,13 +354,13 @@ class DialogoConfiguracoes(QDialog):
         self._botao_pronuncia.clicked.connect(self._abrir_pronuncia)
         form.addRow("Motor", self._motor)
         form.addRow("Voz do Kokoro", self._voz_kokoro)
-        form.addRow("Voz do Windows", self._voz_windows)
+        form.addRow(ROTULO_VOZ_SISTEMA, self._voz_windows)
         form.addRow("Velocidade", self._velocidade)
         form.addRow("", self._botao_testar)
         form.addRow("", self._botao_pronuncia)
         form.addRow(
             _dica(
-                "A mesma voz faz a saudação e lê as respostas do Claude. A voz do Windows é a reserva: o app usa "
+                f"A mesma voz faz a saudação e lê as respostas do Claude. A {voz.NOME_VOZ_SISTEMA} é a reserva: o app usa "
                 "ela sozinho se o Kokoro não carregar e, ao trocar a voz do Kokoro, ela muda junto para uma do "
                 "mesmo gênero. O dicionário de pronúncia diz como falar termos em inglês e siglas (“deploy” "
                 "vira “diplói”); o app já vem com os mais comuns de TI e você completa ou corrige."
@@ -370,9 +373,9 @@ class DialogoConfiguracoes(QDialog):
 
         caminho = str(pronuncia.garantir_arquivo())
         if not acoes.abrir(caminho):  # .toml sem programa associado: abre no Bloco de Notas
-            import subprocess
+            from .. import plataforma
 
-            subprocess.Popen(["notepad.exe", caminho])
+            plataforma.abrir_editor_de_texto(caminho)
 
     def _sugerir_reserva(self) -> None:
         """Ao trocar a voz do Kokoro, deixa a reserva do Windows com o mesmo gênero (se existir no PC)."""
@@ -531,7 +534,7 @@ class DialogoConfiguracoes(QDialog):
         self._bolinha_no_topo = QCheckBox("Bolinha sempre em primeiro plano (por cima de todas as janelas)")
         self._bolinha_no_topo.setChecked(i.bolinha_no_topo)
         self._bolinha_no_topo.setToolTip("Desligado, a bolinha vira uma janela comum, que pode ficar atrás das outras.")
-        self._com_windows = QCheckBox("Iniciar junto com o Windows (abre escondido na bandeja, já ouvindo)")
+        self._com_windows = QCheckBox(f"Iniciar junto com o {NOME_SISTEMA} (abre escondido na bandeja, já ouvindo)")
         self._com_windows_antes = inicializacao.ativo()
         self._com_windows.setChecked(self._com_windows_antes)
         for caixa in (
@@ -551,7 +554,7 @@ class DialogoConfiguracoes(QDialog):
             try:
                 inicializacao.definir(self._com_windows.isChecked())
             except OSError as erro:
-                QMessageBox.warning(self, "Iniciar com o Windows", f"Não consegui mudar essa opção: {erro}")
+                QMessageBox.warning(self, f"Iniciar com o {NOME_SISTEMA}", f"Não consegui mudar essa opção: {erro}")
         super().accept()
 
     # ------------------------------------------------------------------ ações

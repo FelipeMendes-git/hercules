@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 from . import eventos as ev
+from . import plataforma
 from .controlador import Controlador
 
 _AJUDA = (
@@ -17,23 +18,16 @@ _AJUDA = (
 
 def _copiar(texto: str) -> None:
     try:
-        import win32clipboard
-
-        win32clipboard.OpenClipboard()
-        try:
-            win32clipboard.EmptyClipboard()
-            win32clipboard.SetClipboardText(texto, win32clipboard.CF_UNICODETEXT)
-        finally:
-            win32clipboard.CloseClipboard()
+        plataforma.copiar(texto)
     except Exception as erro:
         print(f"(não consegui copiar: {erro})")
 
 
 def _abrir(caminho: str, na_pasta: bool) -> None:
     if na_pasta and os.path.isfile(caminho):
-        subprocess.Popen(f'explorer /select,"{os.path.normpath(caminho)}"')
+        plataforma.mostrar_na_pasta(caminho)
     else:
-        os.startfile(caminho)  # noqa: S606 (abre com o programa padrão do Windows)
+        plataforma.abrir(caminho)
 
 
 class _Impressora:

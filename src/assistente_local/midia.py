@@ -3,6 +3,10 @@
 A música é controlada pelo painel de mídia do Windows (o mesmo das teclas de mídia), escolhendo o
 app que está tocando: o YouTube Music no navegador, o Spotify... Nada de janela em primeiro plano,
 então dá para usar com um jogo em tela cheia. O volume é o geral do Windows (teclas de volume).
+
+No Linux a música vai pelo MPRIS (``playerctl``), que o Spotify, o VLC e os navegadores (YouTube
+Music etc.) publicam, e o volume pelo PipeWire (``wpctl``) ou PulseAudio (``pactl``), com o
+``amixer`` como último recurso.
 """
 
 from __future__ import annotations
@@ -10,6 +14,9 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import logging
+import shutil
+import subprocess
+import sys
 from datetime import datetime, timezone
 
 from .ativacao import normalizar
@@ -133,6 +140,8 @@ def _segundos_tocados(sessao) -> float | None:
 
 async def executar(acao: str, passos: int = 1) -> bool:
     """Faz o comando. True se deu certo (ou pelo menos a tecla foi mandada)."""
+    if sys.platform != "win32":
+        return await asyncio.to_thread(_executar_linux, acao, passos)
     if acao in _VK_VOLUME:
         _tecla(_VK_VOLUME[acao], passos)
         return True
@@ -161,3 +170,80 @@ async def executar(acao: str, passos: int = 1) -> bool:
         log.exception("Falha no painel de mídia do Windows: usando as teclas de mídia.")
     _tecla(_VK_MIDIA[acao])
     return True
+
+
+# ------------------------------------------------------------------ Linux
+def _rodar(*argumentos: str) -> subprocess.CompletedProcess | None:
+    try:
+        return subprocess.run(list(argumentos), capture_output=True, text=True, timeout=5)
+    except Exception as erro:
+        log.debug("%s falhou: %s", argumentos[0], erro)
+        return None
+
+
+def _volume_linux(acao: str, passos: int) -> bool:
+    porcento = max(1, passos * 2)  # mesmo passo das teclas de volume do Windows (2% por toque)
+    sinal = "+" if acao == AUMENTAR else "-"
+    if shutil.which("wpctl"):
+        argumentos = ["wpctl", "set-volume"] + (["-l", "1.0"] if acao == AUMENTAR else [])
+        r = _rodar(*argumentos, "@DEFAULT_AUDIO_SINK@", f"{porcento}%{sinal}")
+        if r is not None and r.returncode == 0:
+            return True
+    if shutil.which("pactl"):
+        r = _rodar("pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{sinal}{porcento}%")
+        if r is not None and r.returncode == 0:
+            return True
+    if shutil.which("amixer"):
+        r = _rodar("amixer", "-q", "-D", "default", "sset", "Master", f"{porcento}%{sinal}")
+        if r is not None and r.returncode == 0:
+            return True
+    log.warning("Não consegui mudar o volume: instale o wireplumber (wpctl) ou o pulseaudio-utils (pactl).")
+    return False
+
+
+def _player_linux(acao: str) -> str | None:
+    """O player certo: o que está tocando (ou, para tocar/voltar/pular, o pausado)."""
+    r = _rodar("playerctl", "-l")
+    if r is None or r.returncode != 0:
+        return None
+    players = [linha.strip() for linha in r.stdout.splitlines() if linha.strip()]
+    estados: dict[str, str] = {}
+    for player in players:
+        status = _rodar("playerctl", "-p", player, "status")
+        estados[player] = status.stdout.strip() if status is not None and status.returncode == 0 else ""
+    tocando = [p for p in players if estados[p] == "Playing"]
+    if tocando:
+        return tocando[0]
+    if acao in (TOCAR, ANTERIOR, PROXIMA):
+        pausados = [p for p in players if estados[p] == "Paused"]
+        if pausados:
+            return pausados[0]
+    return players[0] if players else None
+
+
+def _executar_linux(acao: str, passos: int) -> bool:
+    if acao in (AUMENTAR, DIMINUIR):
+        return _volume_linux(acao, passos)
+    if not shutil.which("playerctl"):
+        log.warning("Instale o playerctl para controlar a música (sudo apt install playerctl).")
+        return False
+    player = _player_linux(acao)
+    if player is None:
+        log.info("Nenhum app tocando música para %s.", acao)
+        return False
+    comando = {PROXIMA: "next", ANTERIOR: "previous", PAUSAR: "pause", TOCAR: "play"}[acao]
+    if acao == ANTERIOR:
+        posicao = _rodar("playerctl", "-p", player, "position")
+        try:
+            tocado = float(posicao.stdout.strip()) if posicao is not None and posicao.returncode == 0 else None
+        except ValueError:
+            tocado = None
+        if tocado is not None and tocado > _RECOMECA_APOS_S:  # o 1º toque só recomeçaria esta música
+            _rodar("playerctl", "-p", player, comando)
+            import time
+
+            time.sleep(0.4)
+    r = _rodar("playerctl", "-p", player, comando)
+    ok = r is not None and r.returncode == 0
+    log.info("Música: %s em %s (%s).", acao, player, "ok" if ok else "recusado")
+    return ok

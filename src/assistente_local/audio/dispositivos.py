@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import sounddevice as sd
 
+from ..plataforma import NOME_SISTEMA
+
 
 def _canais(entrada: bool) -> str:
     return "max_input_channels" if entrada else "max_output_channels"
@@ -49,4 +51,4 @@ def nome(indice: int | None, entrada: bool) -> str:
         info = sd.query_devices(indice, "input" if entrada else "output")
         return str(info["name"])
     except Exception:
-        return "padrão do Windows"
+        return f"padrão do {NOME_SISTEMA}"

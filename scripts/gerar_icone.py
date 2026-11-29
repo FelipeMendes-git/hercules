@@ -1,4 +1,4 @@
-"""Gera recursos/icone.ico a partir do ícone desenhado pelo app (usado no atalho do Windows)."""
+"""Gera recursos/icone.ico e recursos/icone.png a partir do ícone desenhado pelo app (atalhos do Windows e do Linux)."""
 
 from __future__ import annotations
 
@@ -19,10 +19,14 @@ def main() -> int:
     destino = Path(__file__).resolve().parents[1] / "recursos" / "icone.ico"
     destino.parent.mkdir(parents=True, exist_ok=True)
     imagem = icones.icone_app().pixmap(QSize(256, 256))
-    if not imagem.save(str(destino), "ICO"):
+    png = destino.with_suffix(".png")
+    if not imagem.save(str(png), "PNG"):
         print("Não consegui salvar o ícone.")
         return 1
-    print(destino)
+    if sys.platform == "win32" and not imagem.save(str(destino), "ICO"):
+        print("Não consegui salvar o ícone .ico.")
+        return 1
+    print(destino if sys.platform == "win32" else png)
     return 0
 
 
