@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer
-from PySide6.QtGui import QActionGroup, QColor, QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QActionGroup, QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -26,6 +26,8 @@ from PySide6.QtWidgets import (
 from .. import config as cfgmod
 from .. import eventos as ev
 from ..marca import NOME_APP
+from ..plataforma import LINUX
+from ..texto_fala import uma_linha
 from . import acoes, icones
 from .conversa import (
     BlocoResposta,
@@ -234,6 +236,14 @@ class JanelaPrincipal(QMainWindow):
     def _criar_menu(self) -> QMenu:
         """Menu da bandeja e do botão direito na bolinha."""
         menu = QMenu(self)
+        self._status_menu: dict[str, QAction] = {}
+        if LINUX:  # linhas só de texto, que a bandeja do GNOME mostra ao vivo
+            for chave in ("estado", "voce", "resposta", "acao"):
+                acao = menu.addAction("")
+                acao.setEnabled(False)
+                self._status_menu[chave] = acao
+            self._status_menu["acao"].setVisible(False)
+            menu.addSeparator()
         menu.addAction("Mostrar janela", self.mostrar)
         self._acao_mic = menu.addAction("Microfone ligado")
         self._acao_mic.setCheckable(True)
@@ -251,6 +261,29 @@ class JanelaPrincipal(QMainWindow):
         menu.addSeparator()
         menu.addAction("Sair", self.sair)
         return menu
+
+    def _linha_status(self, chave: str, rotulo: str, texto: str) -> None:
+        acao = self._status_menu.get(chave)
+        if acao is not None:
+            acao.setText(uma_linha(f"{rotulo}: {texto}").replace("&", "&&"))
+            acao.setVisible(bool(texto))
+
+    def _atualizar_status_menu(self, evento: object) -> None:
+        """Mantém as linhas de status do menu da bandeja (só no Linux) em dia com os eventos."""
+        if not self._status_menu:
+            return
+        if isinstance(evento, ev.FalaUsuario):
+            self._linha_status("voce", "Você", evento.texto)
+        elif isinstance(evento, ev.InicioResposta):
+            self._resposta_menu = ""
+        elif isinstance(evento, ev.TextoClaude):
+            self._resposta_menu = getattr(self, "_resposta_menu", "") + evento.texto
+            self._linha_status("resposta", NOME_APP, self._resposta_menu)
+        elif isinstance(evento, ev.FimResposta):
+            self._linha_status("resposta", NOME_APP, evento.fala or evento.texto or getattr(self, "_resposta_menu", ""))
+            self._linha_status("acao", "Claude", "")
+        elif isinstance(evento, ev.AcaoClaude):
+            self._linha_status("acao", "Claude", evento.descricao)
 
     def _definir_bolinha_no_topo(self, ligado: bool) -> None:
         """Liga ou desliga "Sempre em primeiro plano" da bolinha e guarda a escolha."""
@@ -272,6 +305,7 @@ class JanelaPrincipal(QMainWindow):
     # ------------------------------------------------------------------ eventos do controlador
     def tratar_evento(self, evento: object) -> None:
         self._compacta.tratar_evento(evento)
+        self._atualizar_status_menu(evento)
         if isinstance(evento, ev.NivelMicrofone):
             self._orbe.definir_nivel(evento.nivel)
         elif isinstance(evento, ev.EstadoMudou):
@@ -479,6 +513,9 @@ class JanelaPrincipal(QMainWindow):
         if estado is ev.Estado.ERRO and detalhe:
             texto = f"Erro: {detalhe[:90]}"
         self._rotulo_estado.setText(texto)
+        self._linha_status("estado", "Estado", texto)
+        if estado is not ev.Estado.PENSANDO:
+            self._linha_status("acao", "Claude", "")
         self._rotulo_estado.setStyleSheet(f"color: {QColor(cor).darker(145).name()};")  # legível no vidro claro
         self._orbe.definir_estado(estado)
         self._fundo.definir_estado(estado)

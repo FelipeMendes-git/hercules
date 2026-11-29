@@ -292,3 +292,9 @@ def descrever_pedido(nome: str, entrada: dict) -> tuple[str, str]:
     if nome.startswith("mcp__"):
         return f"usar a ferramenta {nome.split('__')[-1]}", detalhe
     return f"usar a ferramenta {nome}", detalhe
+
+
+def uma_linha(texto: str, maximo: int = 70) -> str:
+    """O texto numa linha só (sem quebras), cortado com "…" se passar de ``maximo`` caracteres."""
+    linha = " ".join((texto or "").split())
+    return linha if len(linha) <= maximo else linha[: maximo - 1].rstrip() + "…"
