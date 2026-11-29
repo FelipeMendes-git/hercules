@@ -61,6 +61,7 @@ NOME_AREA_LIVRE = "Área livre"
 
 # Pausa entre dois trechos falados: a mesma que o Kokoro põe entre frases dentro de um trecho.
 _PAUSA_ENTRE_TRECHOS_S = 0.25
+_LIMITE_ACORDAR_S = 90.0  # quanto o aviso de prontidão espera o carregamento antes de seguir mesmo assim
 
 # Ferramentas que só leem: depois delas, completar o pedido ainda junta com ele (o Claude não mexeu em nada).
 _SO_LEITURA = frozenset(
@@ -234,6 +235,8 @@ class Controlador:
         self._carregado = False
         self._em_espera = False
         self._acordando = False
+        self._despertando = False  # carregando voz, reconhecimento e Claude depois de ser chamado
+        self._despertar: asyncio.Task | None = None
         self._ultimo_uso = time.monotonic()
         self._comeco_de_sessao = True  # a próxima chamada ganha a saudação
         self._tarefa_saudacao: asyncio.Task | None = None
@@ -423,7 +426,7 @@ class Controlador:
             return ev.Estado.APROVACAO, self._aprovacao.pergunta
         if self._falando:
             return ev.Estado.FALANDO, ""
-        if self._acordando:
+        if self._acordando or self._despertando:
             return ev.Estado.ACORDANDO, ""
         if self._transcrevendo:
             return ev.Estado.TRANSCREVENDO, ""
@@ -536,10 +539,56 @@ class Controlador:
         if not self._em_espera:
             return
         self._em_espera = False
-        log.info("Acordando: carregando voz e Claude Code.")
-        asyncio.create_task(self._seguro(self._garantir_voz()))
-        asyncio.create_task(self._seguro(self._preaquecer_claude()))
+        log.info("Acordando: carregando voz, reconhecimento e Claude Code.")
+        self._despertando = True
+        self._despertar = asyncio.create_task(self._seguro(self._carregar_ao_acordar()), name="despertar")
         self._atualizar_estado()
+
+    async def _carregar_ao_acordar(self) -> None:
+        """Carrega voz, Whisper principal e sessão do Claude juntos; o aviso de prontidão espera por isso."""
+        inicio = time.perf_counter()
+        tempos: dict[str, float] = {}
+
+        async def fase(nome: str, coro) -> None:
+            comeco = time.perf_counter()
+            try:
+                await coro
+            finally:
+                tempos[nome] = time.perf_counter() - comeco
+
+        async def reconhecimento() -> None:
+            try:
+                await self._loop.run_in_executor(self._executor_stt, self._reconhecedor.carregar_principal)
+            except Exception as erro:
+                log.exception("Falha ao carregar o reconhecimento de voz")
+                self._emitir(ev.Aviso(f"Não consegui carregar o reconhecimento de voz: {erro}", "erro"))
+
+        try:
+            tarefas = [
+                asyncio.ensure_future(fase("voz", self._garantir_voz())),
+                asyncio.ensure_future(fase("whisper", reconhecimento())),
+                asyncio.ensure_future(fase("claude", self._preaquecer_claude())),
+            ]
+            _, pendentes = await asyncio.wait(tarefas, timeout=_LIMITE_ACORDAR_S)
+            if pendentes:
+                log.warning("Acordar passou de %.0f s; seguindo sem esperar o resto.", _LIMITE_ACORDAR_S)
+                self._emitir(ev.Aviso("Ainda carregando em segundo plano; vou seguir sem esperar.", "erro"))
+        finally:
+            self._despertando = False
+            self._atualizar_estado()
+            log.info(
+                "Acordar pronto em %.1f s (voz %.1f, Whisper %.1f, Claude %.1f).",
+                time.perf_counter() - inicio,
+                tempos.get("voz", 0.0),
+                tempos.get("whisper", 0.0),
+                tempos.get("claude", 0.0),
+            )
+
+    async def _esperar_pronto(self) -> None:
+        """Segura o aviso de prontidão (saudação, "Pode falar") até o acordar terminar de carregar."""
+        tarefa = self._despertar
+        if tarefa is not None and not tarefa.done():
+            await asyncio.wait({tarefa})
 
     async def _preaquecer_claude(self) -> None:
         try:
@@ -1133,6 +1182,7 @@ class Controlador:
                 self._tarefa_saudacao = asyncio.create_task(self._seguro(self._saudar(com_pedido=False)))
                 return
             self._som("ativou")
+            await self._esperar_pronto()
             if self.cfg.ativacao.responder_ao_chamado and not self._pensando and not self._falando:
                 await self._falar("Pode falar.")
             self._abrir_janela()
@@ -1154,6 +1204,7 @@ class Controlador:
 
     async def _saudar(self, com_pedido: bool) -> None:
         """Toca a saudação fixa (voz gravada + música). Não passa pelo Claude."""
+        await self._esperar_pronto()
         montado = None
         if not self._voz_de_reserva:  # com a reserva, a gravação soaria diferente das respostas
             try:
