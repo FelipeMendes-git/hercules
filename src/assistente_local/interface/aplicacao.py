@@ -64,7 +64,7 @@ def executar(cfg: cfgmod.Config, ja_aberto: bool = False, na_bandeja: bool = Fal
     if so_bolinha or escondido:
         janela.atualizar_compacta_depois()  # mostra a bolinha (se estiver ligada)
     else:
-        janela.show()
+        janela.mostrar()
     try:
         return app.exec()
     finally:

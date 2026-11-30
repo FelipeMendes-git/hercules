@@ -10,11 +10,12 @@ import math
 import time
 from typing import Callable
 
-from PySide6.QtCore import QPointF, QTimer
-from PySide6.QtGui import QColor, QPainter, QRadialGradient
+from PySide6.QtCore import QPointF, QRect, QTimer
+from PySide6.QtGui import QColor, QImage, QPainter, QRadialGradient
 from PySide6.QtWidgets import QWidget
 
 from ..eventos import Estado
+from . import tema
 from .tema import COR_TRABALHANDO, CORES, ESTADOS
 
 
@@ -29,6 +30,9 @@ def _misturar(a: QColor, b: QColor, k: float) -> QColor:
 def _girar(cor: QColor, graus: float) -> QColor:
     h, s, v, a = cor.getHsvF()
     return QColor.fromHsvF(((h if h >= 0 else 0.0) + graus / 360.0) % 1.0, s, v, a)
+
+
+_REDUCAO = 8  # as manchas são borradas: dá para desenhar 8 vezes menor e ampliar
 
 
 def cores_do_fundo(estado: Estado, trabalhando: bool = False) -> list[str]:
@@ -80,16 +84,20 @@ class FundoVivo(QWidget):
         self.update()
 
     def paintEvent(self, evento) -> None:  # noqa: N802 (nome do Qt)
-        p = QPainter(self)
-        p.fillRect(self.rect(), QColor(CORES["fundo"]))
-        w, h = float(self.width()), float(self.height())
+        imagem = QImage(
+            max(1, self.width() // _REDUCAO), max(1, self.height() // _REDUCAO), QImage.Format.Format_RGB32
+        )
+        p = QPainter(imagem)
+        area = QRect(0, 0, imagem.width(), imagem.height())
+        p.fillRect(area, QColor(CORES["fundo"]))
+        w, h = float(imagem.width()), float(imagem.height())
         t = time.monotonic() - self._inicio
         manchas = (
             (0.25 + 0.15 * math.sin(t * 0.11), 0.18 + 0.08 * math.cos(t * 0.09), 0.85),
             (0.85 + 0.10 * math.cos(t * 0.08), 0.50 + 0.12 * math.sin(t * 0.10), 0.75),
             (0.30 + 0.18 * math.cos(t * 0.07 + 1), 0.90 + 0.06 * math.sin(t * 0.12), 0.80),
         )
-        alfa = 0.5 * (0.6 if self._estado is Estado.ESPERA else 1.0)
+        alfa = (0.32 if tema.TEMA_ATUAL == "escuro" else 0.5) * (0.6 if self._estado is Estado.ESPERA else 1.0)
         for i, (fx, fy, fr) in enumerate(manchas):
             raio = fr * w * (1 + 0.05 * math.sin(t * 0.3 + i))
             gradiente = QRadialGradient(QPointF(fx * w, fy * h), raio)
@@ -97,5 +105,9 @@ class FundoVivo(QWidget):
                 cor = QColor(self._cores[i])
                 cor.setAlphaF(alfa * fator)
                 gradiente.setColorAt(posicao, cor)
-            p.fillRect(self.rect(), gradiente)
+            p.fillRect(area, gradiente)
         p.end()
+        tela = QPainter(self)
+        tela.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        tela.drawImage(self.rect(), imagem)
+        tela.end()

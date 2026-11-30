@@ -53,3 +53,19 @@ def test_exporta_markdown(tmp_path):
     resumo = historico.listar()[0]
     assert resumo.titulo == "cria um PDF com o relatório"
     assert resumo.projeto == "projeto"
+
+
+def test_barra_lateral_agrupa_por_projeto():
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    import pytest
+
+    pytest.importorskip("PySide6")
+    from assistente_local.interface.barra_lateral import agrupar_por_projeto
+
+    def conversa(projeto, dia):
+        return SimpleNamespace(projeto=projeto, atualizado=datetime(2026, 11, dia))
+
+    grupos = agrupar_por_projeto([conversa("a", 1), conversa("b", 20), conversa("a", 30), conversa("b", 2)])
+    assert [(p, [c.atualizado.day for c in cs]) for p, cs in grupos] == [("a", [30, 1]), ("b", [20, 2])]

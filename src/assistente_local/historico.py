@@ -40,6 +40,7 @@ class ResumoConversa:
     inicio: datetime
     titulo: str
     mensagens: int
+    atualizado: datetime  # última mensagem gravada
 
 
 class Historico:
@@ -51,6 +52,7 @@ class Historico:
         self._trava = threading.Lock()
         self._atual: Path | None = None
         self._cabecalho: dict = {}
+        self._resumos: dict[Path, tuple[tuple[int, int], ResumoConversa]] = {}  # não relê o que não mudou
 
     # ------------------------------------------------------------------ conversa atual
     @property
@@ -131,6 +133,15 @@ class Historico:
     def listar(self) -> list[ResumoConversa]:
         resumos = []
         for arquivo in self.pasta.glob("*/*.jsonl"):
+            try:
+                info = arquivo.stat()
+            except OSError:
+                continue
+            marca = (info.st_mtime_ns, info.st_size)
+            salvo = self._resumos.get(arquivo)
+            if salvo is not None and salvo[0] == marca:
+                resumos.append(salvo[1])
+                continue
             entradas = self.ler(arquivo)
             if not entradas or entradas[0].get("tipo") != "conversa":
                 continue
@@ -144,18 +155,19 @@ class Historico:
             try:
                 inicio = datetime.fromisoformat(cabecalho.get("inicio", ""))
             except ValueError:
-                inicio = datetime.fromtimestamp(arquivo.stat().st_mtime)
-            resumos.append(
-                ResumoConversa(
-                    arquivo,
-                    cabecalho.get("projeto", arquivo.parent.name),
-                    cabecalho.get("caminho_projeto", ""),
-                    sessao,
-                    inicio,
-                    titulo[:140],
-                    sum(1 for e in entradas if e.get("tipo") in ("voce", "fim")),
-                )
+                inicio = datetime.fromtimestamp(info.st_mtime)
+            resumo = ResumoConversa(
+                arquivo,
+                cabecalho.get("projeto", arquivo.parent.name),
+                cabecalho.get("caminho_projeto", ""),
+                sessao,
+                inicio,
+                titulo[:140],
+                sum(1 for e in entradas if e.get("tipo") in ("voce", "fim")),
+                datetime.fromtimestamp(info.st_mtime),
             )
+            self._resumos[arquivo] = (marca, resumo)
+            resumos.append(resumo)
         return sorted(resumos, key=lambda r: r.inicio, reverse=True)
 
     @staticmethod

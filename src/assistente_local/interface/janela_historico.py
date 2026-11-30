@@ -25,7 +25,7 @@ from .conversa import ListaConversa, renderizar_entradas
 
 
 class JanelaHistorico(QDialog):
-    def __init__(self, historico: Historico, continuar: Callable[[str, str], None], pai=None) -> None:
+    def __init__(self, historico: Historico, continuar: Callable[[str, str], None], pai=None, arquivo=None) -> None:
         super().__init__(pai)
         self.setWindowTitle("Conversas salvas")
         self.resize(1000, 700)
@@ -79,7 +79,8 @@ class JanelaHistorico(QDialog):
         for botao in (self._botao_continuar, self._botao_copiar, self._botao_exportar):
             botao.setEnabled(False)
         if self._resumos:
-            self._lista.setCurrentRow(0)
+            linha = next((i for i, r in enumerate(self._resumos) if r.arquivo == arquivo), 0)
+            self._lista.setCurrentRow(linha)
 
     def _atual(self):
         linha = self._lista.currentRow()

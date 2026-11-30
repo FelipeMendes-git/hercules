@@ -46,6 +46,10 @@ TEMAS: dict[str, dict[str, str]] = {
         "codigo": "#f0f1f7",
         "codigo_texto": "#3a2f88",
         "sombra_rolagem": "#c4c7d6",
+        "vidro": "rgba(255, 255, 255, 140)",  # painéis translúcidos sobre o fundo vivo
+        "vidro_forte": "rgba(255, 255, 255, 185)",  # onde há texto para ler
+        "vidro_hover": "rgba(255, 255, 255, 120)",
+        "vidro_borda": "rgba(255, 255, 255, 220)",
     },
     "escuro": {
         "fundo": "#0f1117",
@@ -72,6 +76,10 @@ TEMAS: dict[str, dict[str, str]] = {
         "codigo": "#11141c",
         "codigo_texto": "#c7bfff",
         "sombra_rolagem": "#3a4055",
+        "vidro": "rgba(30, 34, 48, 135)",
+        "vidro_forte": "rgba(32, 36, 52, 180)",
+        "vidro_hover": "rgba(255, 255, 255, 18)",
+        "vidro_borda": "rgba(255, 255, 255, 28)",
     },
 }
 
@@ -133,12 +141,19 @@ QMainWindow, QDialog { background: @fundo; }
 QWidget { color: @texto; font-family: @fonte; font-size: 10pt; }
 
 /* ---------- estrutura da janela ---------- */
-QFrame#topo { background: @superficie; border: none; border-bottom: 1px solid @borda; }
+QFrame#topo, QFrame#lateral { background: @vidro; border: 1px solid @vidro_borda; border-radius: 18px; }
+QFrame#lateral QComboBox, QFrame#lateral QLineEdit { background: @vidro_hover; border-color: @vidro_borda; }
+QFrame#lateral QLineEdit:focus { border-color: @acento; }
+QListWidget#conversas { background: transparent; border: none; border-radius: 0; padding: 0; }
+QListWidget#conversas::item { padding: 7px 8px; border-radius: 10px; border: 1px solid transparent; }
+QListWidget#conversas::item:hover { background: @vidro_hover; }
+QListWidget#conversas::item:selected { background: @vidro_forte; border-color: @vidro_borda; color: @texto; }
+QListWidget#conversas::item:disabled { background: transparent; color: @fraco; }
 QLabel#marca { font-family: @titulo; font-size: 15pt; font-weight: 600; color: @texto; }
 QLabel#estado { font-size: 9.5pt; font-weight: 600; }
 QLabel#versao { font-size: 8pt; color: @fraco; }
-QFrame#faixaEstado { border: none; min-height: 2px; max-height: 2px; }
-QFrame#compositor { background: @superficie; border: 1px solid @borda; border-radius: 16px; }
+QFrame#faixaEstado { border: none; min-height: 2px; max-height: 2px; margin: 0 24px; }
+QFrame#compositor { background: @vidro_forte; border: 1px solid @vidro_borda; border-radius: 18px; }
 QFrame#compositor[foco="true"] { border-color: @acento; }
 
 /* ---------- botões (componentes.Botao) ---------- */
@@ -184,7 +199,7 @@ QToolButton::menu-indicator { image: none; width: 0; }
 
 /* chips (componentes.Chip) */
 QToolButton[variante="chip"], QLabel[variante="chip"] {
-    background: transparent; border: 1px solid @borda; border-radius: 9px; padding: 3px 10px;
+    background: @vidro; border: 1px solid @vidro_borda; border-radius: 9px; padding: 3px 10px;
     color: @suave; font-size: 8.5pt; }
 QToolButton[variante="chip"]:hover { background: @superficie3; color: @texto; }
 QToolButton[variante="chip"]:checked { background: @acento_suave; border-color: @acento; color: @texto; }
@@ -228,11 +243,11 @@ QWidget#lista { background: transparent; }
 QFrame#bolhaUsuario { background: @acento; border: none; border-radius: 16px; border-bottom-right-radius: 4px; }
 QLabel#textoUsuario { color: @acento_texto; font-size: 10.5pt; }
 QLabel#metaUsuario { color: @acento_texto; font-size: 8pt; }
-QFrame#bolhaClaude { background: @superficie; border: 1px solid @borda; border-radius: 16px;
+QFrame#bolhaClaude { background: @vidro_forte; border: 1px solid @vidro_borda; border-radius: 16px;
                      border-top-left-radius: 4px; margin-right: 40px; }
 QLabel#nomeAssistente { font-family: @titulo; font-size: 9.5pt; font-weight: 600; color: @texto; }
 QFrame#atividade { background: transparent; border: none; border-left: 2px solid @borda; border-radius: 0; }
-QFrame#cartao { background: @superficie; border: 1px solid @borda; border-radius: 14px; }
+QFrame#cartao { background: @vidro_forte; border: 1px solid @vidro_borda; border-radius: 14px; }
 QFrame#cartaoAprovacao { background: @aviso_suave; border: 1px solid @aviso_borda; border-radius: 14px; }
 QFrame#cartaoAprovacao QLabel#autor { color: @laranja; }
 QLabel#autor { color: @acento; font-size: 8.5pt; font-weight: 700; }
@@ -245,7 +260,7 @@ QLabel#avisoErro { color: @vermelho; font-size: 9pt; }
 QLabel#tituloCartao { font-family: @titulo; font-size: 11.5pt; font-weight: 600; color: @texto; }
 QLabel#detalhe { background: @codigo; border: 1px solid @borda; border-radius: 8px; padding: 8px;
                  font-family: @mono; font-size: 9pt; color: @codigo_texto; }
-QFrame#arquivo { background: @superficie2; border: 1px solid @borda; border-radius: 10px; }
+QFrame#arquivo { background: @vidro; border: 1px solid @vidro_borda; border-radius: 10px; }
 QLabel#nomeArquivo { font-weight: 600; }
 QTextBrowser#texto { background: transparent; border: none; selection-background-color: @acento_suave; }
 QLabel#suave { color: @suave; font-size: 8.5pt; }

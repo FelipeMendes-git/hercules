@@ -423,8 +423,9 @@ do padrão, deixe vazio: `"site" = ""`.
   **Nova conversa** ou o botão direito na bolinha.
 - Ao entrar num projeto, a conversa daquele projeto aparece de novo e o Claude continua lembrando do
   que foi dito. As duas coisas mudam em **⚙ → Claude**.
-- O botão do relógio abre **Conversas salvas**: dá para ler qualquer conversa anterior, continuar nela,
-  copiar tudo ou exportar como texto (Markdown).
+- A janela abre maximizada, com as conversas na **barra à esquerda** (com busca): clique numa para
+  continuar nela; o botão direito copia ou exporta como texto (Markdown).
+- **Conversas salvas…**, no menu da bolinha, abre a lista numa janela separada, para ler e exportar.
 - O próprio Claude Code também guarda as sessões dele em `%USERPROFILE%\.claude\projects`.
 
 ## Onde ficam as coisas

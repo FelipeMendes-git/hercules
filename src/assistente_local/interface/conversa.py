@@ -80,10 +80,10 @@ class TextoRico(QTextBrowser):
         documento = self.document()
         letra = QTextCharFormat()
         letra.setFontFamilies(["Cascadia Mono", "Consolas", "Courier New"])
-        letra.setForeground(QColor("#3b2f8a"))
-        letra.setBackground(QColor("#f1efff"))
+        letra.setForeground(QColor(CORES["codigo_texto"]))
+        letra.setBackground(QColor(CORES["codigo"]))
         fundo = QTextBlockFormat()
-        fundo.setBackground(QColor("#f1efff"))
+        fundo.setBackground(QColor(CORES["codigo"]))
         bloco = documento.begin()
         while bloco.isValid():
             formato = bloco.blockFormat()

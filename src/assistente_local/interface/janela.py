@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QColor, QKeySequence, QShortcut
@@ -29,6 +30,7 @@ from ..marca import NOME_APP
 from ..plataforma import LINUX
 from ..texto_fala import uma_linha
 from . import acoes, icones, tema
+from .barra_lateral import BarraLateral, pode_continuar
 from .componentes import Botao, BotaoIcone, BotaoRedondo, CampoTexto, Chip, PainelEscolha, Seletor
 from .conversa import (
     BlocoResposta,
@@ -42,6 +44,7 @@ from .conversa import (
     PainelEspera,
     renderizar_entradas,
 )
+from .fundo import FundoVivo
 from .janela_compacta import JanelaCompacta
 from .orbe import Orbe
 from .tema import CORES, ESTADOS, cor_legivel
@@ -63,11 +66,12 @@ class JanelaPrincipal(QMainWindow):
         self._detalhe_estado = ""
         self._info_base = ""
         self._avisou_bandeja = False
+        self._ultima_acao = float("-inf")
         self._saindo = False
         self.setWindowTitle(NOME_APP)
         self.setWindowIcon(icones.icone_app())
-        self.resize(560, 800)
-        self.setMinimumSize(420, 520)
+        self.resize(1200, 800)  # o tamanho ao restaurar; ela abre maximizada
+        self.setMinimumSize(820, 520)
         if cfg.interface.sempre_no_topo:
             self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
         self._montar()
@@ -81,6 +85,7 @@ class JanelaPrincipal(QMainWindow):
             no_topo=cfg.interface.bolinha_no_topo,
         )
         self._preencher_projetos()
+        self._lateral.atualizar()
         self._carregando: CartaoCarregando | None = self._lista.adicionar(CartaoCarregando())
         self._timer_info = QTimer(self)
         self._timer_info.setSingleShot(True)
@@ -93,18 +98,28 @@ class JanelaPrincipal(QMainWindow):
 
     # ------------------------------------------------------------------ montagem
     def _montar(self) -> None:
-        central = QWidget()
-        coluna = QVBoxLayout(central)
+        # o fundo vivo ocupa a janela toda; os painéis de vidro ficam por cima dele
+        central = FundoVivo()
+        self._fundo = central
+        central.definir_fonte_trabalhando(lambda: time.monotonic() - self._ultima_acao < 3.0)
+        janela = QHBoxLayout(central)
+        janela.setContentsMargins(12, 12, 12, 12)
+        janela.setSpacing(12)
+        self._lateral = BarraLateral(self.controlador.historico)
+        self._lateral.escolhida.connect(self._abrir_conversa)
+        self._combo = self._lateral.projeto
+        self._botao_nova = self._lateral.botao_nova
+        coluna = QVBoxLayout()
         coluna.setContentsMargins(0, 0, 0, 0)
         coluna.setSpacing(0)
+        janela.addWidget(self._lateral)
+        janela.addLayout(coluna, 1)
 
-        # topo: a bolinha e o estado à esquerda, os botões de ícone à direita; abaixo, o projeto
+        # topo: a bolinha e o estado à esquerda, os botões de ícone à direita
         topo = QFrame()
         topo.setObjectName("topo")
-        coluna_topo = QVBoxLayout(topo)
-        coluna_topo.setContentsMargins(14, 12, 12, 8)
-        coluna_topo.setSpacing(6)
-        linha = QHBoxLayout()
+        linha = QHBoxLayout(topo)
+        linha.setContentsMargins(14, 10, 12, 10)
         linha.setSpacing(12)
         self._orbe = Orbe(52)
         self._orbe.definir_fonte_voz(self.controlador.nivel_da_voz)
@@ -121,23 +136,12 @@ class JanelaPrincipal(QMainWindow):
         self._botao_mic = BotaoIcone("mic", "Microfone ligado (Ctrl+M desliga)", alternavel=True)
         self._botao_mic.setChecked(True)
         self._botao_compacto = BotaoIcone("recolher", "Recolher para a bolinha flutuante")
-        self._botao_historico = BotaoIcone("historico", "Conversas salvas")
         self._botao_config = BotaoIcone("config", "Configurações")
         self._botao_tema = BotaoIcone("lua", "Tema escuro")
         linha.addWidget(self._orbe)
         linha.addLayout(identidade, 1)
-        for botao in (self._botao_mic, self._botao_compacto, self._botao_historico, self._botao_tema, self._botao_config):
-            linha.addWidget(botao, 0, Qt.AlignmentFlag.AlignTop)
-        contexto = QHBoxLayout()
-        contexto.setSpacing(6)
-        self._combo = Seletor(discreto=True)
-        self._combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self._combo.setToolTip("Projeto: a pasta em que o Claude trabalha")
-        self._botao_nova = Botao("Nova conversa", "fantasma", icone="mais")
-        contexto.addWidget(self._combo, 1)
-        contexto.addWidget(self._botao_nova)
-        coluna_topo.addLayout(linha)
-        coluna_topo.addLayout(contexto)
+        for botao in (self._botao_mic, self._botao_compacto, self._botao_tema, self._botao_config):
+            linha.addWidget(botao, 0, Qt.AlignmentFlag.AlignVCenter)
 
         # faixa fina na cor do estado, entre o topo e a conversa
         self._faixa = QFrame()
@@ -145,7 +149,7 @@ class JanelaPrincipal(QMainWindow):
 
         self._lista = ListaConversa()
         meio = QVBoxLayout()
-        meio.setContentsMargins(12, 8, 12, 0)
+        meio.setContentsMargins(0, 8, 0, 0)
         meio.setSpacing(8)
         meio.addWidget(self._lista, 1)
         self._espera = PainelEspera(
@@ -155,7 +159,7 @@ class JanelaPrincipal(QMainWindow):
 
         # rodapé: a caixa de mensagem e, embaixo, o modelo e a permissão
         rodape = QVBoxLayout()
-        rodape.setContentsMargins(12, 8, 12, 10)
+        rodape.setContentsMargins(0, 8, 0, 0)
         rodape.setSpacing(6)
         self._compositor = QFrame()
         self._compositor.setObjectName("compositor")
@@ -195,15 +199,26 @@ class JanelaPrincipal(QMainWindow):
         self._entrada.setFocus()
         rodape.addLayout(chips)
 
+        # a conversa fica numa coluna central, para as linhas não esticarem pelo monitor todo
+        conversa = QWidget()
+        conversa.setMaximumWidth(960)
+        dentro = QVBoxLayout(conversa)
+        dentro.setContentsMargins(0, 0, 0, 0)
+        dentro.setSpacing(0)
+        dentro.addLayout(meio, 1)
+        dentro.addLayout(rodape)
+        centro = QHBoxLayout()
+        centro.addStretch(1)
+        centro.addWidget(conversa, 100)
+        centro.addStretch(1)
+
         coluna.addWidget(topo)
         coluna.addWidget(self._faixa)
-        coluna.addLayout(meio, 1)
-        coluna.addLayout(rodape)
+        coluna.addLayout(centro, 1)
         self.setCentralWidget(central)
 
         self._botao_mic.toggled.connect(self._alternar_mic)
         self._botao_compacto.clicked.connect(self.recolher)
-        self._botao_historico.clicked.connect(self._abrir_historico)
         self._botao_config.clicked.connect(self._abrir_configuracoes)
         self._botao_tema.clicked.connect(self._alternar_tema)
         tema.notificador().mudou.connect(self._atualizar_botao_tema)
@@ -223,10 +238,6 @@ class JanelaPrincipal(QMainWindow):
             self._compositor.style().unpolish(self._compositor)
             self._compositor.style().polish(self._compositor)
         return super().eventFilter(objeto, evento)
-
-    def showEvent(self, evento) -> None:  # noqa: N802 (nome do Qt)
-        super().showEvent(evento)
-        tema.barra_de_titulo(self)
 
     def _criar_menu(self) -> QMenu:
         """Menu da bandeja e do botão direito na bolinha."""
@@ -369,6 +380,8 @@ class JanelaPrincipal(QMainWindow):
 
     # ------------------------------------------------------------------ eventos do controlador
     def tratar_evento(self, evento: object) -> None:
+        if isinstance(evento, (ev.ConversaCarregada, ev.ConversaNova, ev.FalaUsuario, ev.FimResposta)):
+            self._lateral.atualizar_depois()
         self._compacta.tratar_evento(evento)
         self._atualizar_status_menu(evento)
         if isinstance(evento, ev.NivelMicrofone):
@@ -399,6 +412,7 @@ class JanelaPrincipal(QMainWindow):
         elif isinstance(evento, ev.TextoClaude):
             self._bloco_atual().adicionar_texto(evento.texto)
         elif isinstance(evento, ev.AcaoClaude):
+            self._ultima_acao = time.monotonic()
             self._bloco_atual().adicionar_acao(evento.descricao)
             self._orbe.marcar_acao(evento.ferramenta)
         elif isinstance(evento, ev.InfoClaude):
@@ -463,11 +477,20 @@ class JanelaPrincipal(QMainWindow):
         self._lista.rolar_para_o_fim()
         self.mostrar()
 
-    def _abrir_historico(self) -> None:
+    def _abrir_historico(self, _marcado: bool = False, arquivo=None) -> None:
         from .janela_historico import JanelaHistorico
 
         self.mostrar()
-        JanelaHistorico(self.controlador.historico, self.controlador.continuar_conversa, self).exec()
+        JanelaHistorico(self.controlador.historico, self.controlador.continuar_conversa, self, arquivo).exec()
+
+    def _abrir_conversa(self, resumo) -> None:
+        """Clique numa conversa da barra lateral: continua nela; se não der, abre só para leitura."""
+        if resumo.arquivo == self.controlador.historico.arquivo_atual:
+            return
+        if pode_continuar(resumo):
+            self.controlador.continuar_conversa(resumo.caminho_projeto, resumo.sessao)
+        else:
+            self._abrir_historico(arquivo=resumo.arquivo)
 
     def _bloco_atual(self) -> BlocoResposta:
         if self._bloco is None or self._bloco.finalizado:
@@ -508,7 +531,7 @@ class JanelaPrincipal(QMainWindow):
             "\n\nDepois do nome, o Claude assume: fale do seu jeito, inclusive para trocar de projeto, começar "
             f"uma conversa nova, abrir ou copiar um arquivo, repetir ou desfazer. Para interromper na hora, diga "
             f"*“{palavra}”* (não precisa do nome).\n\n"
-            "Tudo fica salvo: o botão do relógio, lá em cima, mostra as conversas anteriores. Esc interrompe; Ctrl+M liga e desliga "
+            "Tudo fica salvo: as conversas anteriores estão na barra à esquerda. Esc interrompe; Ctrl+M liga e desliga "
             "o microfone."
         )
         self._lista.adicionar(CartaoInfo("Tudo pronto", texto))
@@ -635,6 +658,7 @@ class JanelaPrincipal(QMainWindow):
         self._rotulo_estado.setStyleSheet(f"color: {cor_legivel(cor)};")
         self._faixa.setStyleSheet(f"background: {cor};")
         self._orbe.definir_estado(estado)
+        self._fundo.definir_estado(estado)
         self._botao_parar.setVisible(estado in (ev.Estado.PENSANDO, ev.Estado.FALANDO, ev.Estado.APROVACAO))
         if getattr(self, "_acao_parar", None) is not None:
             self._acao_parar.setEnabled(estado in (ev.Estado.PENSANDO, ev.Estado.FALANDO, ev.Estado.APROVACAO))
@@ -722,7 +746,12 @@ class JanelaPrincipal(QMainWindow):
 
     # ------------------------------------------------------------------ janela e bandeja
     def mostrar(self) -> None:
-        self.showNormal()
+        """Traz a janela. Se estava escondida ou minimizada, ela abre maximizada, no monitor da bolinha."""
+        if not self.isVisible() or self.isMinimized():
+            if self._compacta.isVisible() and self._compacta.screen() is not self.screen():
+                self.setWindowState(Qt.WindowState.WindowNoState)
+                self.setGeometry(self._compacta.screen().availableGeometry().adjusted(80, 60, -80, -60))
+            self.showMaximized()
         self.raise_()
         self.activateWindow()
 
@@ -750,6 +779,8 @@ class JanelaPrincipal(QMainWindow):
 
     def showEvent(self, evento) -> None:  # noqa: N802 (nome do Qt)
         super().showEvent(evento)
+        tema.barra_de_titulo(self)
+        self._lateral.atualizar_depois()
         self.atualizar_compacta_depois()
 
     def hideEvent(self, evento) -> None:  # noqa: N802 (nome do Qt)

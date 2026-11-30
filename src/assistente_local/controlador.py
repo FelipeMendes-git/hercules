@@ -860,7 +860,7 @@ class Controlador:
             return
         await self._parar_tudo()
         await self._esperar_turno()
-        await self._preparar_projeto(projeto, anunciar=True, sessao_forcada=sessao)
+        await self._preparar_projeto(projeto, anunciar=False, sessao_forcada=sessao)
         self._abrir_janela()
 
     async def _nova_conversa(self, anunciar: bool = True, continuar_com: str = "", parar: bool = True) -> None:
