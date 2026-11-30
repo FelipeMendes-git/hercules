@@ -154,6 +154,11 @@ class ConversaCarregada:
 
 
 @dataclass
+class ConversasMudaram:
+    """Conversas salvas foram apagadas: a lista precisa ser relida."""
+
+
+@dataclass
 class ConversaNova:
     pass
 

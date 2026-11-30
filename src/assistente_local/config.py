@@ -209,6 +209,9 @@ class Projetos:
     pastas_raiz: list[str] = field(default_factory=list)
     ignorar: list[str] = field(default_factory=list)
     lista: list[Projeto] = field(default_factory=list)
+    # Pastas arquivadas (saem da lista principal) e removidas do app. A pasta no computador não é tocada.
+    arquivados: list[str] = field(default_factory=list)
+    removidos: list[str] = field(default_factory=list)
     # O app abre na "Área livre" (nenhum projeto) e só entra num projeto quando você pedir.
     # Desligado, ele abre no último projeto usado.
     comecar_sem_projeto: bool = True
@@ -471,4 +474,6 @@ def projetos_disponiveis(cfg: Config) -> list[Projeto]:
             except OSError:
                 continue
             vistos.setdefault(_chave(str(pasta)), Projeto(pasta.name, str(pasta)))
+    for caminho in cfg.projetos.removidos:
+        vistos.pop(_chave(caminho), None)
     return sorted(vistos.values(), key=lambda p: p.nome.lower())

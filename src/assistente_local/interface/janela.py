@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import os
 import time
 
@@ -10,12 +11,15 @@ from PySide6.QtGui import QAction, QActionGroup, QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QMainWindow,
     QMenu,
+    QMessageBox,
+    QCheckBox,
     QPushButton,
     QSizePolicy,
     QSystemTrayIcon,
@@ -26,11 +30,12 @@ from PySide6.QtWidgets import (
 
 from .. import config as cfgmod
 from .. import eventos as ev
+from ..controlador import NOME_AREA_LIVRE
 from ..marca import NOME_APP
 from ..plataforma import LINUX
 from ..texto_fala import uma_linha
 from . import acoes, icones, tema
-from .barra_lateral import BarraLateral, pode_continuar
+from .barra_lateral import BarraLateral, chave_do_caminho, nome_do_projeto, pode_continuar
 from .componentes import Botao, BotaoIcone, BotaoRedondo, CampoTexto, Chip, PainelEscolha, Seletor
 from .conversa import (
     BlocoResposta,
@@ -105,8 +110,10 @@ class JanelaPrincipal(QMainWindow):
         janela = QHBoxLayout(central)
         janela.setContentsMargins(12, 12, 12, 12)
         janela.setSpacing(12)
-        self._lateral = BarraLateral(self.controlador.historico)
+        self._lateral = BarraLateral(self.controlador.historico, NOME_AREA_LIVRE)
         self._lateral.escolhida.connect(self._abrir_conversa)
+        self._lateral.novo_projeto.connect(self._novo_projeto)
+        self._lateral.pedido_no_projeto.connect(self._ao_pedir_no_projeto)
         self._combo = self._lateral.projeto
         self._botao_nova = self._lateral.botao_nova
         coluna = QVBoxLayout()
@@ -380,7 +387,7 @@ class JanelaPrincipal(QMainWindow):
 
     # ------------------------------------------------------------------ eventos do controlador
     def tratar_evento(self, evento: object) -> None:
-        if isinstance(evento, (ev.ConversaCarregada, ev.ConversaNova, ev.FalaUsuario, ev.FimResposta)):
+        if isinstance(evento, (ev.ConversaCarregada, ev.ConversaNova, ev.ConversasMudaram, ev.FalaUsuario, ev.FimResposta)):
             self._lateral.atualizar_depois()
         self._compacta.tratar_evento(evento)
         self._atualizar_status_menu(evento)
@@ -676,7 +683,14 @@ class JanelaPrincipal(QMainWindow):
         atual = self.controlador.projeto_atual
         self._combo.blockSignals(True)
         self._combo.clear()
-        for projeto in self.controlador.projetos():
+        fora = {chave_do_caminho(c) for c in (*self.cfg.projetos.arquivados, *self.cfg.projetos.removidos)}
+        projetos = list(self.controlador.projetos())
+        for novo in self.cfg.projetos.lista:
+            if novo.caminho and not any(_mesmo_caminho(novo.caminho, p.caminho) for p in projetos):
+                projetos.append(novo)
+        for projeto in projetos:
+            if chave_do_caminho(projeto.caminho) in fora:
+                continue
             self._combo.addItem(projeto.nome, projeto.caminho)
             self._combo.setItemData(self._combo.count() - 1, projeto.caminho, Qt.ItemDataRole.ToolTipRole)
         if atual is not None:
@@ -685,11 +699,93 @@ class JanelaPrincipal(QMainWindow):
                     self._combo.setCurrentIndex(i)
                     break
         self._combo.blockSignals(False)
+        self._atualizar_lateral()
 
     def _ao_escolher_projeto(self, indice: int) -> None:
         caminho = self._combo.itemData(indice)
         if caminho:
             self.controlador.trocar_projeto(caminho)
+
+    def _novo_projeto(self) -> None:
+        pasta = QFileDialog.getExistingDirectory(self, "Escolha a pasta do novo projeto")
+        if pasta:
+            self.adicionar_projeto(os.path.normpath(pasta))
+
+    def adicionar_projeto(self, caminho: str) -> None:
+        """Guarda a pasta como projeto (se ainda não for um) e passa a trabalhar nela.
+
+        Se ela estava arquivada ou tinha sido removida, volta para a lista."""
+        novo = copy.deepcopy(self.cfg)
+        self._tirar_das_listas(novo, caminho)
+        existentes = self.controlador.projetos()
+        conhecidos = [*existentes, *cfgmod.projetos_disponiveis(novo)]
+        if not any(_mesmo_caminho(p.caminho, caminho) for p in conhecidos):
+            nome = nome_do_projeto(caminho, {p.nome for p in conhecidos})
+            novo.projetos.lista.append(cfgmod.Projeto(nome, caminho))
+        if novo.projetos != self.cfg.projetos:
+            self._aplicar_projetos(novo)
+        self.controlador.trocar_projeto(caminho)
+
+    def _ao_pedir_no_projeto(self, acao: str, nome: str, caminho: str) -> None:
+        if acao == "arquivar":
+            self.arquivar_projeto(caminho)
+        elif acao == "restaurar":
+            novo = copy.deepcopy(self.cfg)
+            self._tirar_das_listas(novo, caminho)
+            self._aplicar_projetos(novo)
+        elif acao == "remover":
+            apagar = self._confirmar_remocao(nome)
+            if apagar is not None:
+                self.remover_projeto(caminho, apagar)
+
+    def _confirmar_remocao(self, nome: str) -> bool | None:
+        """None: desistiu. Senão, se é para apagar também as conversas."""
+        caixa = QMessageBox(self)
+        caixa.setIcon(QMessageBox.Icon.Question)
+        caixa.setWindowTitle("Remover projeto")
+        caixa.setText(f"Remover “{nome}” do {NOME_APP}?")
+        caixa.setInformativeText("A pasta no computador não é apagada.")
+        apagar = QCheckBox("Apagar também as conversas salvas (não dá para desfazer)")
+        caixa.setCheckBox(apagar)
+        remover = caixa.addButton("Remover", QMessageBox.ButtonRole.DestructiveRole)
+        cancelar = caixa.addButton("Cancelar", QMessageBox.ButtonRole.RejectRole)
+        caixa.setDefaultButton(cancelar)
+        caixa.setEscapeButton(cancelar)
+        caixa.exec()
+        return apagar.isChecked() if caixa.clickedButton() is remover else None
+
+    def arquivar_projeto(self, caminho: str) -> None:
+        novo = copy.deepcopy(self.cfg)
+        self._tirar_das_listas(novo, caminho)
+        novo.projetos.arquivados.append(caminho)
+        self._aplicar_projetos(novo)
+        self.controlador.retirar_projeto(caminho)
+
+    def remover_projeto(self, caminho: str, apagar_conversas: bool = False) -> None:
+        novo = copy.deepcopy(self.cfg)
+        self._tirar_das_listas(novo, caminho)
+        novo.projetos.lista = [p for p in novo.projetos.lista if not _mesmo_caminho(p.caminho, caminho)]
+        novo.projetos.removidos.append(caminho)
+        self._aplicar_projetos(novo)
+        self.controlador.retirar_projeto(caminho, apagar_conversas)
+
+    @staticmethod
+    def _tirar_das_listas(cfg: cfgmod.Config, caminho: str) -> None:
+        """Tira a pasta dos arquivados e dos removidos."""
+        for lista in (cfg.projetos.arquivados, cfg.projetos.removidos):
+            lista[:] = [c for c in lista if not _mesmo_caminho(c, caminho)]
+
+    def _aplicar_projetos(self, novo: cfgmod.Config) -> None:
+        cfgmod.salvar(novo)
+        self.cfg = novo
+        self.controlador.aplicar_config(novo)
+        # o controlador aplica em outra thread: a lista daqui já sai da configuração nova
+        self._preencher_projetos()
+        self._atualizar_menu_linux()
+
+    def _atualizar_lateral(self) -> None:
+        p = self.cfg.projetos
+        self._lateral.definir_projetos([(i.nome, i.caminho) for i in p.lista if i.caminho], p.arquivados, p.removidos)
 
     def _enviar(self) -> None:
         texto = self._entrada.text().strip()

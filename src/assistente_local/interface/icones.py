@@ -150,6 +150,12 @@ def _tracar(pintor: QPainter, nome: str, s: float) -> None:
         recorte = QPainterPath()
         recorte.addEllipse(QPointF(m + s * 0.2, m - s * 0.16), s * 0.28, s * 0.28)
         pintor.drawPath(caminho.subtracted(recorte))
+    elif nome == "pasta":
+        caminho = QPainterPath(QPointF(s * 0.14, s * 0.24))
+        for x, y in ((0.40, 0.24), (0.50, 0.35), (0.86, 0.35), (0.86, 0.78), (0.14, 0.78)):
+            caminho.lineTo(QPointF(s * x, s * y))
+        caminho.closeSubpath()
+        pintor.drawPath(caminho)
     elif nome == "mais":
         pintor.drawLine(QPointF(m, s * 0.22), QPointF(m, s * 0.78))
         pintor.drawLine(QPointF(s * 0.22, m), QPointF(s * 0.78, m))

@@ -425,6 +425,10 @@ do padrão, deixe vazio: `"site" = ""`.
   que foi dito. As duas coisas mudam em **⚙ → Claude**.
 - A janela abre maximizada, com as conversas na **barra à esquerda** (com busca): clique numa para
   continuar nela; o botão direito copia ou exporta como texto (Markdown).
+- **Novo projeto**, na mesma barra, escolhe uma pasta do computador e passa a trabalhar nela.
+- No **⋯** de cada projeto (ou botão direito no nome): **Arquivar** (vai para "Arquivados", dá para
+  restaurar), **Remover do app** (pede confirmação; apagar as conversas é opcional) e **Abrir pasta**.
+  A pasta no computador nunca é apagada.
 - **Conversas salvas…**, no menu da bolinha, abre a lista numa janela separada, para ler e exportar.
 - O próprio Claude Code também guarda as sessões dele em `%USERPROFILE%\.claude\projects`.
 

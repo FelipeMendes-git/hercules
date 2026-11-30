@@ -302,6 +302,10 @@ class Controlador:
     def trocar_projeto(self, caminho: str) -> None:
         self._agendar(self._trocar_projeto_por_caminho(caminho))
 
+    def retirar_projeto(self, caminho: str, apagar_conversas: bool = False) -> None:
+        """Projeto arquivado ou removido na janela: sai dele e, se pedido, apaga as conversas salvas."""
+        self._agendar(self._retirar_projeto(caminho, apagar_conversas))
+
     def continuar_conversa(self, caminho_projeto: str, sessao: str) -> None:
         self._agendar(self._continuar_conversa(caminho_projeto, sessao))
 
@@ -852,6 +856,14 @@ class Controlador:
         projeto = self._projeto_por_caminho(caminho)
         if projeto is not None:
             await self._trocar_projeto(projeto)
+
+    async def _retirar_projeto(self, caminho: str, apagar_conversas: bool) -> None:
+        if self._projeto is not None and _mesmo_caminho(caminho, self._projeto.caminho):
+            await self._trocar_projeto(self.projetos()[0], anunciar=False)  # a Área livre
+        if apagar_conversas:
+            self.historico.apagar_projeto(caminho)
+            self._estado_salvo.esquecer_sessao(caminho)
+            self._emitir(ev.ConversasMudaram())
 
     async def _continuar_conversa(self, caminho_projeto: str, sessao: str) -> None:
         projeto = self._projeto_por_caminho(caminho_projeto)

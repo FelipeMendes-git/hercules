@@ -6,8 +6,19 @@ import os
 from datetime import date, datetime
 from pathlib import Path
 
-from PySide6.QtCore import QStandardPaths, Qt, QTimer, Signal
-from PySide6.QtWidgets import QFileDialog, QFrame, QListWidget, QListWidgetItem, QMenu, QVBoxLayout, QWidget
+from PySide6.QtCore import QSize, QStandardPaths, Qt, QTimer, Signal
+from PySide6.QtWidgets import (
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QMenu,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from ..historico import Historico, ResumoConversa
 from . import acoes
@@ -15,15 +26,37 @@ from .componentes import Botao, CampoTexto, Seletor
 
 LARGURA = 292
 _ARQUIVO = Qt.ItemDataRole.UserRole
-_GRUPO = Qt.ItemDataRole.UserRole + 1  # só nos títulos de projeto
+_GRUPO = Qt.ItemDataRole.UserRole + 1  # só nos títulos de projeto: (nome, caminho)
+_ARQUIVADOS = "arquivados"  # o título da seção no fim da lista
+
+
+def chave_do_caminho(caminho: str) -> str:
+    return os.path.normcase(os.path.abspath(caminho))
 
 
 def agrupar_por_projeto(resumos: list[ResumoConversa]) -> list[tuple[str, list[ResumoConversa]]]:
-    """(projeto, conversas): as conversas da mais recente para a mais antiga, e primeiro o projeto usado por último."""
+    """(chave, conversas) por pasta de projeto: as conversas da mais recente para a mais antiga, e primeiro o
+    projeto usado por último. A chave é a pasta (ou o nome, nas conversas antigas sem pasta)."""
     grupos: dict[str, list[ResumoConversa]] = {}
     for resumo in sorted(resumos, key=lambda r: r.atualizado, reverse=True):
-        grupos.setdefault(resumo.projeto, []).append(resumo)
+        chave = chave_do_caminho(resumo.caminho_projeto) if resumo.caminho_projeto else resumo.projeto
+        grupos.setdefault(chave, []).append(resumo)
     return list(grupos.items())
+
+
+def nome_do_projeto(caminho: str, usados: set[str]) -> str:
+    """Nome para um projeto novo: o da pasta; se já houver um igual, junta a pasta de cima (ou um número)."""
+    pasta = Path(caminho)
+    nome = pasta.name or str(pasta)
+    existentes = {u.casefold() for u in usados}
+    candidato = nome
+    if candidato.casefold() in existentes and pasta.parent.name:
+        candidato = f"{nome} ({pasta.parent.name})"
+    numero = 2
+    while candidato.casefold() in existentes:
+        candidato = f"{nome} {numero}"
+        numero += 1
+    return candidato
 
 
 def quando(momento: datetime, hoje: date) -> str:
@@ -36,21 +69,30 @@ def pode_continuar(resumo: ResumoConversa) -> bool:
 
 
 class BarraLateral(QFrame):
-    """``escolhida`` sai com o resumo da conversa clicada."""
+    """``escolhida`` sai com o resumo da conversa clicada; ``novo_projeto``, quando pedem para escolher uma pasta."""
 
     escolhida = Signal(object)
+    novo_projeto = Signal()
+    pedido_no_projeto = Signal(str, str, str)  # ação ("arquivar", "restaurar" ou "remover"), nome e pasta
 
-    def __init__(self, historico: Historico, parent: QWidget | None = None) -> None:
+    def __init__(self, historico: Historico, area_livre: str = "", parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("lateral")
         self.setFixedWidth(LARGURA)
         self._historico = historico
         self._resumos: dict[str, ResumoConversa] = {}
         self._recolhidos: set[str] = set()  # projetos fechados com um clique no título
+        self._area_livre = area_livre  # nome do "projeto" que não pode ser arquivado nem removido
+        self._fixos: list[tuple[str, str]] = []  # projetos adicionados: aparecem mesmo sem conversas
+        self._arquivados: dict[str, str] = {}  # chave → pasta
+        self._removidos: set[str] = set()
+        self._ver_arquivados = False
 
         self.projeto = Seletor()
         self.projeto.setToolTip("Projeto: a pasta em que o Claude trabalha")
         self.botao_nova = Botao("Nova conversa", "primario", icone="mais")
+        botao_projeto = Botao("Novo projeto", icone="pasta", dica="Escolher uma pasta do computador")
+        botao_projeto.clicked.connect(lambda _=False: self.novo_projeto.emit())
         self._busca = CampoTexto("Buscar conversas…")
         self._busca.setClearButtonEnabled(True)
         self.lista = QListWidget()
@@ -64,7 +106,7 @@ class BarraLateral(QFrame):
         coluna = QVBoxLayout(self)
         coluna.setContentsMargins(12, 14, 12, 12)
         coluna.setSpacing(8)
-        for widget in (self.projeto, self.botao_nova, self._busca):
+        for widget in (self.projeto, self.botao_nova, botao_projeto, self._busca):
             coluna.addWidget(widget)
         coluna.addWidget(self.lista, 1)
 
@@ -82,54 +124,134 @@ class BarraLateral(QFrame):
     def atualizar_depois(self) -> None:
         self._relogio.start()
 
+    def definir_projetos(
+        self, fixos: list[tuple[str, str]], arquivados: list[str] = (), removidos: list[str] = ()
+    ) -> None:
+        self._fixos = list(fixos)
+        self._arquivados = {chave_do_caminho(c): c for c in arquivados}
+        self._removidos = {chave_do_caminho(c) for c in removidos}
+        self._preencher()
+
     def atualizar(self) -> None:
         self._resumos = {str(r.arquivo): r for r in self._historico.listar()}
         self._preencher()
 
     def _preencher(self) -> None:
         busca = self._busca.text().strip().casefold()
-        atual = self._historico.arquivo_atual
         rolagem = self.lista.verticalScrollBar().value()
         self.lista.clear()
-        hoje = datetime.now().date()
         visiveis = [r for r in self._resumos.values() if busca in f"{r.titulo} {r.projeto}".casefold()]
-        for projeto, conversas in agrupar_por_projeto(visiveis):
-            aberto = bool(busca) or projeto not in self._recolhidos  # a busca mostra tudo o que achou
-            cabecalho = QListWidgetItem(f"{'▾' if aberto else '▸'}  {projeto}")
-            cabecalho.setData(_GRUPO, projeto)
-            cabecalho.setFlags(Qt.ItemFlag.ItemIsEnabled)
-            fonte = self.lista.font()
-            fonte.setBold(True)
-            cabecalho.setFont(fonte)
-            self.lista.addItem(cabecalho)
-            if not aberto:
-                continue
-            for resumo in conversas:
-                titulo = " ".join(resumo.titulo.split())
-                item = QListWidgetItem(f"{titulo}\n{quando(resumo.atualizado, hoje)}")
-                item.setData(_ARQUIVO, str(resumo.arquivo))
-                item.setToolTip(titulo)
-                self.lista.addItem(item)
-                if atual is not None and resumo.arquivo == atual:
-                    self.lista.setCurrentItem(item)
+        grupos = [
+            (chave, conversas[0].projeto, conversas[0].caminho_projeto, conversas)
+            for chave, conversas in agrupar_por_projeto(visiveis)
+        ]
+        presentes = {grupo[0] for grupo in grupos}
+        sem_conversas = [*self._fixos, *((Path(c).name or c, c) for c in self._arquivados.values())]
+        for nome, caminho in sem_conversas:
+            chave = chave_do_caminho(caminho)
+            if chave not in presentes and busca in nome.casefold():
+                presentes.add(chave)
+                grupos.append((chave, nome, caminho, []))
+        grupos = [g for g in grupos if g[0] not in self._removidos]
+        for chave, nome, caminho, conversas in grupos:
+            if chave not in self._arquivados:
+                self._adicionar_projeto(chave, nome, caminho, conversas, bool(busca))
+        arquivados = [g for g in grupos if g[0] in self._arquivados]
+        if arquivados:
+            aberta = bool(busca) or self._ver_arquivados
+            item = QListWidgetItem(f"{'▾' if aberta else '▸'}  Arquivados ({len(arquivados)})")
+            item.setData(_GRUPO, _ARQUIVADOS)
+            item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            self.lista.addItem(item)
+            if aberta:
+                for chave, nome, caminho, conversas in arquivados:
+                    self._adicionar_projeto(chave, nome, caminho, conversas, bool(busca))
         self.lista.verticalScrollBar().setValue(rolagem)
+
+    def _adicionar_projeto(
+        self, chave: str, nome: str, caminho: str, conversas: list[ResumoConversa], buscando: bool
+    ) -> None:
+        arquivado = chave in self._arquivados
+        # os arquivados começam fechados; os outros, abertos. O clique no título inverte
+        aberto = buscando or ((chave in self._recolhidos) == arquivado)
+        cabecalho = QListWidgetItem()
+        cabecalho.setData(_GRUPO, (chave, nome, caminho))
+        cabecalho.setFlags(Qt.ItemFlag.ItemIsEnabled)
+        self.lista.addItem(cabecalho)
+        quadro = QWidget()
+        linha = QHBoxLayout(quadro)
+        linha.setContentsMargins(0, 0, 0, 0)
+        titulo = QLabel(f"{'▾' if aberto else '▸'}  {nome}")
+        titulo.setObjectName("tituloProjeto")
+        titulo.setToolTip(caminho)
+        titulo.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        titulo.setMinimumWidth(1)  # um nome comprido é cortado, sem empurrar o botão
+        opcoes = QToolButton()
+        opcoes.setObjectName("opcoesProjeto")
+        opcoes.setText("⋯")
+        opcoes.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        opcoes.setToolTip("Opções do projeto")
+        opcoes.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        opcoes.clicked.connect(
+            lambda _=False, b=opcoes, d=(chave, nome, caminho): self._menu_do_projeto(d).popup(
+                b.mapToGlobal(b.rect().bottomLeft())
+            )
+        )
+        linha.addWidget(titulo, 1)
+        linha.addWidget(opcoes)
+        cabecalho.setSizeHint(QSize(0, 42))  # conta o respiro que o estilo põe em cada item
+        self.lista.setItemWidget(cabecalho, quadro)
+        if not aberto:
+            return
+        hoje = datetime.now().date()
+        atual = self._historico.arquivo_atual
+        for resumo in conversas:
+            texto = " ".join(resumo.titulo.split())
+            item = QListWidgetItem(f"{texto}\n{quando(resumo.atualizado, hoje)}")
+            item.setData(_ARQUIVO, str(resumo.arquivo))
+            item.setToolTip(texto)
+            self.lista.addItem(item)
+            if atual is not None and resumo.arquivo == atual:
+                self.lista.setCurrentItem(item)
 
     def _resumo_do_item(self, item: QListWidgetItem | None) -> ResumoConversa | None:
         return self._resumos.get(item.data(_ARQUIVO)) if item is not None else None
 
     # ------------------------------------------------------------------ ações
     def _ao_clicar(self, item: QListWidgetItem) -> None:
-        projeto = item.data(_GRUPO)
-        if projeto is not None:
-            self._recolhidos ^= {projeto}
+        grupo = item.data(_GRUPO)
+        if grupo is not None:
+            if grupo == _ARQUIVADOS:
+                self._ver_arquivados = not self._ver_arquivados
+            else:
+                self._recolhidos ^= {grupo[0]}
             QTimer.singleShot(0, self._preencher)  # refaz depois que o clique terminar
             return
         resumo = self._resumo_do_item(item)
         if resumo is not None:
             self.escolhida.emit(resumo)
 
+    def _menu_do_projeto(self, grupo) -> QMenu:
+        chave, nome, caminho = grupo
+        menu = QMenu(self)
+        if nome != self._area_livre and caminho:
+            if chave in self._arquivados:
+                menu.addAction("Restaurar", lambda: self.pedido_no_projeto.emit("restaurar", nome, caminho))
+            else:
+                menu.addAction("Arquivar", lambda: self.pedido_no_projeto.emit("arquivar", nome, caminho))
+            menu.addAction("Remover do app…", lambda: self.pedido_no_projeto.emit("remover", nome, caminho))
+        abrir = menu.addAction("Abrir pasta", lambda: acoes.abrir(caminho))
+        abrir.setEnabled(os.path.isdir(caminho))
+        return menu
+
     def _abrir_menu(self, ponto) -> None:
-        resumo = self._resumo_do_item(self.lista.itemAt(ponto))
+        item = self.lista.itemAt(ponto)
+        grupo = item.data(_GRUPO) if item is not None else None
+        if grupo is not None:
+            if grupo != _ARQUIVADOS:
+                self._menu_do_projeto(grupo).exec(self.lista.viewport().mapToGlobal(ponto))
+            return
+        resumo = self._resumo_do_item(item)
         if resumo is None:
             return
         menu = QMenu(self)

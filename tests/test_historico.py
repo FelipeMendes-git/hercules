@@ -65,7 +65,45 @@ def test_barra_lateral_agrupa_por_projeto():
     from assistente_local.interface.barra_lateral import agrupar_por_projeto
 
     def conversa(projeto, dia):
-        return SimpleNamespace(projeto=projeto, atualizado=datetime(2026, 11, dia))
+        return SimpleNamespace(projeto=projeto, caminho_projeto="", atualizado=datetime(2026, 11, dia))
 
     grupos = agrupar_por_projeto([conversa("a", 1), conversa("b", 20), conversa("a", 30), conversa("b", 2)])
     assert [(p, [c.atualizado.day for c in cs]) for p, cs in grupos] == [("a", [30, 1]), ("b", [20, 2])]
+
+
+def test_nome_do_projeto_novo_nao_repete():
+    import pytest
+
+    pytest.importorskip("PySide6")
+    from assistente_local.interface.barra_lateral import nome_do_projeto
+
+    assert nome_do_projeto("/dev/site", set()) == "site"
+    assert nome_do_projeto("/dev/site", {"Site"}) == "site (dev)"
+    assert nome_do_projeto("/dev/site", {"site", "site (dev)"}) == "site 2"
+
+
+def test_apagar_conversas_de_um_projeto(tmp_path):
+    from assistente_local.historico import Historico
+
+    historico = Historico(tmp_path / "conversas")
+    for nome in ("a", "b"):
+        historico.abrir(nome, str(tmp_path / nome), f"sessao-{nome}")
+        historico.registrar({"tipo": "voce", "texto": nome})
+    historico.abrir("a", str(tmp_path / "a"), "sessao-a")
+    assert historico.apagar_projeto(str(tmp_path / "a")) == 1
+    assert [r.projeto for r in historico.listar()] == ["b"]
+    assert historico.arquivo_atual is None
+    assert Historico(tmp_path / "conversas").abrir("a", str(tmp_path / "a"), "sessao-a") == []
+
+
+def test_projeto_removido_sai_da_lista_sem_apagar_a_pasta(tmp_path):
+    from assistente_local import config as cfgmod
+
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    cfg = cfgmod.Config()
+    cfg.projetos.pastas_raiz = [str(tmp_path)]
+    cfg.projetos.lista = []
+    cfg.projetos.removidos = [str(tmp_path / "a")]
+    assert [p.nome for p in cfgmod.projetos_disponiveis(cfg)] == ["b"]
+    assert (tmp_path / "a").is_dir()

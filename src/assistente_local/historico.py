@@ -170,6 +170,31 @@ class Historico:
             resumos.append(resumo)
         return sorted(resumos, key=lambda r: r.inicio, reverse=True)
 
+    def apagar_projeto(self, caminho_projeto: str) -> int:
+        """Apaga as conversas salvas deste projeto (só as conversas: a pasta dele fica como está)."""
+
+        def chave(caminho: str) -> str:
+            return os.path.normcase(os.path.abspath(caminho))
+
+        alvos = [
+            r.arquivo for r in self.listar() if r.caminho_projeto and chave(r.caminho_projeto) == chave(caminho_projeto)
+        ]
+        apagadas = 0
+        with self._trava:
+            for arquivo in alvos:
+                try:
+                    arquivo.unlink()
+                except OSError as erro:
+                    log.warning("Não consegui apagar %s: %s", arquivo, erro)
+                    continue
+                apagadas += 1
+                self._resumos.pop(arquivo, None)
+                if arquivo == self._atual:
+                    self._atual, self._cabecalho = None, {}
+            self._indice = {s: a for s, a in self._indice.items() if (self.pasta / a).is_file()}
+            self._salvar_indice()
+        return apagadas
+
     @staticmethod
     def ler(arquivo: Path) -> list[dict]:
         entradas = []
@@ -255,6 +280,9 @@ class Historico:
         if self._atual is None:
             return
         self._indice[sessao] = os.path.relpath(self._atual, self.pasta)
+        self._salvar_indice()
+
+    def _salvar_indice(self) -> None:
         try:
             temporario = self._arquivo_indice.with_suffix(".tmp")
             temporario.write_text(json.dumps(self._indice, ensure_ascii=False, indent=1), encoding="utf-8")

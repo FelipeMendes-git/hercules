@@ -144,6 +144,11 @@ QWidget { color: @texto; font-family: @fonte; font-size: 10pt; }
 QFrame#topo, QFrame#lateral { background: @vidro; border: 1px solid @vidro_borda; border-radius: 18px; }
 QFrame#lateral QComboBox, QFrame#lateral QLineEdit { background: @vidro_hover; border-color: @vidro_borda; }
 QFrame#lateral QLineEdit:focus { border-color: @acento; }
+QFrame#lateral QPushButton[variante="secundario"] { background: @vidro_hover; border-color: @vidro_borda; }
+QFrame#lateral QPushButton[variante="secundario"]:hover { background: @vidro_forte; border-color: @borda_viva; }
+QLabel#tituloProjeto { font-weight: 700; }
+QToolButton#opcoesProjeto { padding: 0 6px; color: @suave; font-weight: 700; border-radius: 8px; }
+QToolButton#opcoesProjeto:hover { background: @vidro_forte; color: @texto; }
 QListWidget#conversas { background: transparent; border: none; border-radius: 0; padding: 0; }
 QListWidget#conversas::item { padding: 7px 8px; border-radius: 10px; border: 1px solid transparent; }
 QListWidget#conversas::item:hover { background: @vidro_hover; }
