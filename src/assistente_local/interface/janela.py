@@ -28,7 +28,8 @@ from .. import eventos as ev
 from ..marca import NOME_APP
 from ..plataforma import LINUX
 from ..texto_fala import uma_linha
-from . import acoes, icones
+from . import acoes, icones, tema
+from .componentes import Botao, BotaoIcone, BotaoRedondo, CampoTexto, Chip, PainelEscolha, Seletor
 from .conversa import (
     BlocoResposta,
     BolhaUsuario,
@@ -41,10 +42,9 @@ from .conversa import (
     PainelEspera,
     renderizar_entradas,
 )
-from .fundo import FundoVivo
 from .janela_compacta import JanelaCompacta
 from .orbe import Orbe
-from .tema import CORES, ESTADOS
+from .tema import CORES, ESTADOS, cor_legivel
 
 
 def _mesmo_caminho(a: str, b: str) -> bool:
@@ -60,6 +60,7 @@ class JanelaPrincipal(QMainWindow):
         self._cartoes: dict[str, CartaoAprovacao] = {}
         self._cartao_login: CartaoLogin | None = None
         self._estado = ev.Estado.CARREGANDO
+        self._detalhe_estado = ""
         self._info_base = ""
         self._avisou_bandeja = False
         self._saindo = False
@@ -92,24 +93,23 @@ class JanelaPrincipal(QMainWindow):
 
     # ------------------------------------------------------------------ montagem
     def _montar(self) -> None:
-        # O fundo vivo (cores suaves que seguem a bolha) fica atrás; os painéis de vidro, por cima.
-        central = FundoVivo()
-        self._fundo = central
+        central = QWidget()
         coluna = QVBoxLayout(central)
-        coluna.setContentsMargins(12, 12, 12, 10)
-        coluna.setSpacing(10)
+        coluna.setContentsMargins(0, 0, 0, 0)
+        coluna.setSpacing(0)
 
-        # cabeçalho: painel de vidro com a bolha, o nome e o estado; à direita, botões de ícone
-        cabecalho = QFrame()
-        cabecalho.setObjectName("cabecalho")
-        topo = QHBoxLayout(cabecalho)
-        topo.setContentsMargins(8, 6, 10, 6)
-        topo.setSpacing(10)
-        self._orbe = Orbe(58)
+        # topo: a bolinha e o estado à esquerda, os botões de ícone à direita; abaixo, o projeto
+        topo = QFrame()
+        topo.setObjectName("topo")
+        coluna_topo = QVBoxLayout(topo)
+        coluna_topo.setContentsMargins(14, 12, 12, 8)
+        coluna_topo.setSpacing(6)
+        linha = QHBoxLayout()
+        linha.setSpacing(12)
+        self._orbe = Orbe(52)
         self._orbe.definir_fonte_voz(self.controlador.nivel_da_voz)
-        central.definir_fonte_trabalhando(lambda: self._orbe.trabalhando)
         identidade = QVBoxLayout()
-        identidade.setSpacing(0)
+        identidade.setSpacing(1)
         marca = QLabel(NOME_APP)
         marca.setObjectName("marca")
         self._rotulo_estado = QLabel("Inicializando…")
@@ -118,103 +118,96 @@ class JanelaPrincipal(QMainWindow):
         identidade.addWidget(marca)
         identidade.addWidget(self._rotulo_estado)
         identidade.addStretch(1)
-        self._botao_mic = self._botao_icone("mic", "Microfone ligado (Ctrl+M desliga)", "iconeMic")
-        self._botao_mic.setCheckable(True)
+        self._botao_mic = BotaoIcone("mic", "Microfone ligado (Ctrl+M desliga)", alternavel=True)
         self._botao_mic.setChecked(True)
-        self._botao_compacto = self._botao_icone("recolher", "Recolher para a bolinha flutuante")
-        self._botao_historico = self._botao_icone("historico", "Conversas salvas")
-        self._botao_config = self._botao_icone("config", "Configurações")
-        topo.addWidget(self._orbe)
-        topo.addLayout(identidade, 1)
-        for botao in (self._botao_mic, self._botao_compacto, self._botao_historico, self._botao_config):
-            topo.addWidget(botao)
-        # projeto e "Nova conversa", em pílulas de vidro
-        baixo = QHBoxLayout()
-        baixo.setSpacing(8)
-        self._combo = QComboBox()
-        self._combo.setObjectName("projeto")
+        self._botao_compacto = BotaoIcone("recolher", "Recolher para a bolinha flutuante")
+        self._botao_historico = BotaoIcone("historico", "Conversas salvas")
+        self._botao_config = BotaoIcone("config", "Configurações")
+        self._botao_tema = BotaoIcone("lua", "Tema escuro")
+        linha.addWidget(self._orbe)
+        linha.addLayout(identidade, 1)
+        for botao in (self._botao_mic, self._botao_compacto, self._botao_historico, self._botao_tema, self._botao_config):
+            linha.addWidget(botao, 0, Qt.AlignmentFlag.AlignTop)
+        contexto = QHBoxLayout()
+        contexto.setSpacing(6)
+        self._combo = Seletor(discreto=True)
         self._combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._combo.setToolTip("Projeto: a pasta em que o Claude trabalha")
-        self._botao_nova = QPushButton(" Nova conversa")
-        self._botao_nova.setObjectName("fantasma")
-        self._botao_nova.setIcon(icones.icone_linha("mais", CORES["suave"]))
-        baixo.addWidget(self._combo, 1)
-        baixo.addWidget(self._botao_nova)
+        self._botao_nova = Botao("Nova conversa", "fantasma", icone="mais")
+        contexto.addWidget(self._combo, 1)
+        contexto.addWidget(self._botao_nova)
+        coluna_topo.addLayout(linha)
+        coluna_topo.addLayout(contexto)
+
+        # faixa fina na cor do estado, entre o topo e a conversa
+        self._faixa = QFrame()
+        self._faixa.setObjectName("faixaEstado")
 
         self._lista = ListaConversa()
+        meio = QVBoxLayout()
+        meio.setContentsMargins(12, 8, 12, 0)
+        meio.setSpacing(8)
+        meio.addWidget(self._lista, 1)
+        self._espera = PainelEspera(
+            self.controlador.enviar_rascunho, self.controlador.descartar_rascunho, self.controlador.tirar_da_fila
+        )
+        meio.addWidget(self._espera)
 
-        # rodapé: caixa de mensagem em pílula, com o botão redondo de enviar (ou parar)
-        rodape = QFrame()
-        rodape.setObjectName("rodape")
-        coluna_rodape = QVBoxLayout(rodape)
-        coluna_rodape.setContentsMargins(0, 0, 0, 0)
-        coluna_rodape.setSpacing(7)
-        compositor = QFrame()
-        compositor.setObjectName("compositor")
-        entrada = QHBoxLayout(compositor)
-        entrada.setContentsMargins(14, 5, 5, 5)
+        # rodapé: a caixa de mensagem e, embaixo, o modelo e a permissão
+        rodape = QVBoxLayout()
+        rodape.setContentsMargins(12, 8, 12, 10)
+        rodape.setSpacing(6)
+        self._compositor = QFrame()
+        self._compositor.setObjectName("compositor")
+        entrada = QHBoxLayout(self._compositor)
+        entrada.setContentsMargins(14, 4, 5, 4)
         entrada.setSpacing(6)
-        self._entrada = QLineEdit()
-        self._entrada.setObjectName("entradaChat")
-        self._entrada.setPlaceholderText(f"Fale “{self.cfg.ativacao.nome}” ou escreva aqui…")
-        self._botao_parar = QPushButton()
-        self._botao_parar.setObjectName("pararRedondo")
-        self._botao_parar.setIcon(icones.icone_linha("parar", CORES["vermelho"]))
-        self._botao_parar.setFixedSize(36, 36)
-        self._botao_parar.setToolTip("Interrompe o Claude e a fala (Esc)")
+        self._entrada = CampoTexto(f"Fale “{self.cfg.ativacao.nome}” ou escreva aqui…", embutido=True)
+        self._entrada.installEventFilter(self)
+        self._botao_parar = BotaoRedondo("parar", "Interrompe o Claude e a fala (Esc)")
         self._botao_parar.hide()
-        self._botao_enviar = QPushButton()
-        self._botao_enviar.setObjectName("enviarRedondo")
-        self._botao_enviar.setIcon(icones.icone_linha("enviar", "#ffffff"))
-        self._botao_enviar.setFixedSize(36, 36)
-        self._botao_enviar.setToolTip("Enviar (Enter)")
-        for botao in (self._botao_parar, self._botao_enviar):
-            botao.setIconSize(QSize(18, 18))
-            botao.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._botao_enviar = BotaoRedondo("enviar", "Enviar (Enter)")
         entrada.addWidget(self._entrada, 1)
         entrada.addWidget(self._botao_parar)
         entrada.addWidget(self._botao_enviar)
         chips = QHBoxLayout()
-        chips.setContentsMargins(0, 0, 0, 0)
+        chips.setContentsMargins(4, 0, 0, 0)
         chips.setSpacing(6)
-        chips.addStretch(1)
-        self._chip_modelo = QToolButton()
-        self._chip_modelo.setText("…")
-        self._chip_modelo.setObjectName("chip")
-        self._chip_modelo.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._chip_modelo.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self._menu_claude = QMenu(self._chip_modelo)
-        self._menu_claude.aboutToShow.connect(self._preencher_menu_claude)
-        self._chip_modelo.setMenu(self._menu_claude)
-        self._chip_permissao = QLabel("…")
-        self._chip_permissao.setObjectName("chip")
-        self._chip_permissao.setToolTip("Quando o Claude pede a sua permissão")
+        self._painel_claude = PainelEscolha(self._escolher_claude, parent=self)
+        self._chip_modelo = Chip("…", dica="Modelo e esforço do Claude. Clique para trocar.")
+        self._chip_permissao = Chip("…", dica="Quando o Claude pede a sua permissão. Clique para trocar.")
+        for chip in (self._chip_modelo, self._chip_permissao):
+            chip.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._chip_modelo.clicked.connect(lambda: self._abrir_painel_claude(permissoes=False))
+        self._chip_permissao.clicked.connect(lambda: self._abrir_painel_claude(permissoes=True))
         self._info = QLabel("")
         self._info.setObjectName("suave")
         self._info.setWordWrap(True)
-        self._info.setContentsMargins(6, 0, 0, 0)
         self._info.hide()  # só para avisos rápidos (copiei, não era comigo...)
         chips.addWidget(self._chip_modelo)
         chips.addWidget(self._chip_permissao)
-        chips.addStretch(1)
-        coluna_rodape.addWidget(compositor)
-        coluna_rodape.addLayout(chips)
-        coluna_rodape.addWidget(self._info)
+        chips.addSpacing(6)
+        chips.addWidget(self._info, 1)
+        chips.addStretch(0)
+        chips.setAlignment(Qt.AlignmentFlag.AlignLeft)
+        rodape.addWidget(self._compositor)
+        self.setFocusProxy(self._entrada)
+        self._entrada.setFocus()
+        rodape.addLayout(chips)
 
-        coluna.addWidget(cabecalho)
-        coluna.addLayout(baixo)
-        coluna.addWidget(self._lista, 1)
-        self._espera = PainelEspera(
-            self.controlador.enviar_rascunho, self.controlador.descartar_rascunho, self.controlador.tirar_da_fila
-        )
-        coluna.addWidget(self._espera)
-        coluna.addWidget(rodape)
+        coluna.addWidget(topo)
+        coluna.addWidget(self._faixa)
+        coluna.addLayout(meio, 1)
+        coluna.addLayout(rodape)
         self.setCentralWidget(central)
 
         self._botao_mic.toggled.connect(self._alternar_mic)
         self._botao_compacto.clicked.connect(self.recolher)
         self._botao_historico.clicked.connect(self._abrir_historico)
         self._botao_config.clicked.connect(self._abrir_configuracoes)
+        self._botao_tema.clicked.connect(self._alternar_tema)
+        tema.notificador().mudou.connect(self._atualizar_botao_tema)
+        self._atualizar_botao_tema()
         self._botao_nova.clicked.connect(self.controlador.nova_conversa)
         self._combo.activated.connect(self._ao_escolher_projeto)
         self._entrada.returnPressed.connect(self._enviar)
@@ -222,16 +215,18 @@ class JanelaPrincipal(QMainWindow):
         self._botao_parar.clicked.connect(self.controlador.interromper)
         QShortcut(QKeySequence("Esc"), self, activated=self.controlador.interromper)
         QShortcut(QKeySequence("Ctrl+M"), self, activated=self._botao_mic.toggle)
+        tema.notificador().mudou.connect(lambda: self._pintar_estado(self._estado, self._detalhe_estado))
 
-    @staticmethod
-    def _botao_icone(nome: str, dica: str, objeto: str = "icone") -> QToolButton:
-        botao = QToolButton()
-        botao.setObjectName(objeto)
-        botao.setIcon(icones.icone_linha(nome, CORES["suave"]))
-        botao.setIconSize(QSize(20, 20))
-        botao.setToolTip(dica)
-        botao.setCursor(Qt.CursorShape.PointingHandCursor)
-        return botao
+    def eventFilter(self, objeto, evento) -> bool:  # noqa: N802 (nome do Qt)
+        if objeto is getattr(self, "_entrada", None) and evento.type() in (QEvent.Type.FocusIn, QEvent.Type.FocusOut):
+            self._compositor.setProperty("foco", evento.type() == QEvent.Type.FocusIn)
+            self._compositor.style().unpolish(self._compositor)
+            self._compositor.style().polish(self._compositor)
+        return super().eventFilter(objeto, evento)
+
+    def showEvent(self, evento) -> None:  # noqa: N802 (nome do Qt)
+        super().showEvent(evento)
+        tema.barra_de_titulo(self)
 
     def _criar_menu(self) -> QMenu:
         """Menu da bandeja e do botão direito na bolinha."""
@@ -526,12 +521,11 @@ class JanelaPrincipal(QMainWindow):
         origem = "confirmado pelo Claude Code" if evento.confirmado else "configurado; o Claude Code confirma ao abrir"
         self._chip_modelo.setToolTip(f"Modelo e esforço do Claude ({origem}). Clique para trocar.")
 
-    def _preencher_menu_claude(self, menu: QMenu | None = None, com_permissao: bool = False) -> None:
+    def _preencher_menu_claude(self, menu: QMenu, com_permissao: bool = False) -> None:
         """Menu de modelo e esforço (chip e, no Linux, o submenu da bandeja, com as permissões):
         a opção atual vem marcada; escolher outra troca na hora."""
         from .configuracoes import _ESFORCOS, _MODELOS, _MODOS_PERMISSAO
 
-        menu = menu if menu is not None else self._menu_claude
         atual = self.cfg.claude
         # Refazer um submenu aberto da bandeja o fecha (o dbusmenu manda LayoutUpdated): só refaz se mudou.
         assinatura = (atual.modelo, atual.esforco, atual.modo_permissao, com_permissao)
@@ -565,6 +559,46 @@ class JanelaPrincipal(QMainWindow):
                 grupo.addAction(acao)
                 acao.triggered.connect(lambda _=False, c=campo, v=valor: self._escolher_claude(c, v))
 
+    def _abrir_painel_claude(self, permissoes: bool) -> None:
+        """Painel do chip: modelo e esforço, ou as permissões."""
+        from .configuracoes import _ESFORCOS, _MODELOS, _MODOS_PERMISSAO
+
+        atual = self.cfg.claude
+
+        def separar(texto: str) -> tuple[str, str]:
+            if " (" in texto and texto.endswith(")"):
+                nome, dica = texto[:-1].split(" (", 1)
+                return nome, dica[:1].upper() + dica[1:]
+            return texto, ""
+
+        def opcoes(lista, valor_atual, nomes=None):
+            saida = []
+            for valor, texto in lista:
+                if nomes:
+                    nome, dica = nomes.get(valor, texto), texto.split(": ", 1)[-1]
+                    dica = dica[:1].upper() + dica[1:]
+                else:
+                    nome, dica = separar(texto)
+                saida.append((valor, nome, dica))
+            if valor_atual not in [v for v, *_ in saida]:  # um modelo escrito à mão nas configurações
+                saida.append((valor_atual, valor_atual, ""))
+            return saida
+
+        if permissoes:
+            nomes = {"auto": "Automático", "acceptEdits": "Aceitar edições", "default": "Perguntar sempre",
+                     "plan": "Só planejar"}
+            secoes = [("Permissões", "modo_permissao", opcoes(_MODOS_PERMISSAO, atual.modo_permissao, nomes),
+                       atual.modo_permissao)]
+            ancora = self._chip_permissao
+        else:
+            secoes = [
+                ("Modelo", "modelo", opcoes(_MODELOS, atual.modelo), atual.modelo),
+                ("Esforço", "esforco", opcoes(_ESFORCOS, atual.esforco), atual.esforco),
+            ]
+            ancora = self._chip_modelo
+        self._painel_claude.montar(secoes)
+        self._painel_claude.abrir_acima(ancora)
+
     def _escolher_claude(self, campo: str, valor: str) -> None:
         if getattr(self.cfg.claude, campo) == valor:
             return
@@ -589,6 +623,7 @@ class JanelaPrincipal(QMainWindow):
 
     def _pintar_estado(self, estado: ev.Estado, detalhe: str) -> None:
         self._estado = estado
+        self._detalhe_estado = detalhe
         texto, cor = ESTADOS.get(estado, ("", CORES["cinza"]))
         texto = texto.format(nome=self.cfg.ativacao.nome, detalhe=detalhe)
         if estado is ev.Estado.ERRO and detalhe:
@@ -597,9 +632,9 @@ class JanelaPrincipal(QMainWindow):
         self._linha_status("estado", "Estado", texto)
         if estado is not ev.Estado.PENSANDO:
             self._linha_status("acao", "Claude", "")
-        self._rotulo_estado.setStyleSheet(f"color: {QColor(cor).darker(145).name()};")  # legível no vidro claro
+        self._rotulo_estado.setStyleSheet(f"color: {cor_legivel(cor)};")
+        self._faixa.setStyleSheet(f"background: {cor};")
         self._orbe.definir_estado(estado)
-        self._fundo.definir_estado(estado)
         self._botao_parar.setVisible(estado in (ev.Estado.PENSANDO, ev.Estado.FALANDO, ev.Estado.APROVACAO))
         if getattr(self, "_acao_parar", None) is not None:
             self._acao_parar.setEnabled(estado in (ev.Estado.PENSANDO, ev.Estado.FALANDO, ev.Estado.APROVACAO))
@@ -640,12 +675,25 @@ class JanelaPrincipal(QMainWindow):
 
     def _alternar_mic(self, ligado: bool) -> None:
         self.controlador.definir_microfone(ligado)
-        self._botao_mic.setIcon(icones.icone_linha("mic" if ligado else "mic_off", CORES["suave"] if ligado else CORES["vermelho"]))
+        self._botao_mic.definir_icone("mic" if ligado else "mic_off")
+        self._botao_mic.definir_alerta(not ligado)
         self._botao_mic.setToolTip("Microfone ligado (Ctrl+M desliga)" if ligado else "Microfone desligado (Ctrl+M liga)")
         acao = getattr(self, "_acao_mic", None)
         if acao is not None:
             acao.setChecked(ligado)
             acao.setText("Microfone ligado" if ligado else "Microfone desligado")
+
+    def _alternar_tema(self) -> None:
+        """Troca entre claro e escuro e guarda a escolha (deixa de seguir o sistema)."""
+        novo = "claro" if tema.TEMA_ATUAL == "escuro" else "escuro"
+        self.cfg.interface.tema = novo
+        cfgmod.salvar(self.cfg)
+        tema.aplicar(novo)
+
+    def _atualizar_botao_tema(self) -> None:
+        escuro = tema.TEMA_ATUAL == "escuro"
+        self._botao_tema.definir_icone("sol" if escuro else "lua")
+        self._botao_tema.setToolTip("Mudar para o tema claro" if escuro else "Mudar para o tema escuro")
 
     def _abrir_configuracoes(self) -> None:
         from .configuracoes import DialogoConfiguracoes
@@ -660,6 +708,7 @@ class JanelaPrincipal(QMainWindow):
             self.controlador.aplicar_config(novo)
             self._preencher_projetos()
             self._atualizar_menu_linux()
+            tema.aplicar(novo.interface.tema)
             self._pintar_estado(self._estado, "")
             self._compacta.nome_ativacao = novo.ativacao.nome
             self._acao_no_topo.blockSignals(True)

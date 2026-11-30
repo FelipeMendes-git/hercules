@@ -1,39 +1,103 @@
-"""Cores e estilo da interface: "vidro claro" (painéis de vidro branco sobre um fundo vivo de cores suaves).
+"""Tema da interface: tokens de cor para o claro e o escuro, e a folha de estilo montada a partir deles.
 
-O fundo é desenhado pelo próprio app (``fundo.py``) e muda de cor junto com a bolha; os painéis por cima
-são translúcidos, com borda clara e cantos bem arredondados.
+A ideia: a bolinha é a única coisa viva e colorida; o resto é uma mesa de trabalho calma, em tons
+de grafite (escuro) ou papel azulado (claro), com um único acento índigo. A cor do estado aparece
+só na bolinha, no texto do estado e na faixa fina abaixo do cabeçalho.
+
+``CORES`` é um dicionário mutável: ``aplicar`` troca o conteúdo dele e avisa os componentes
+(``notificador().mudou``) para que redesenhem os ícones.
 """
 
 from __future__ import annotations
 
 from ..eventos import Estado
 
-CORES = {
-    "fundo": "#eef0fa",
-    "superficie": "#f7f7fd",
-    "superficie2": "#ffffff",
-    "superficie3": "#f0eefc",
-    "borda": "#dcd9ef",
-    "borda_viva": "#b9b2ec",
-    "texto": "#1c1a2e",
-    "suave": "#5f5a7a",
-    "fraco": "#8a86a3",
-    "acento": "#6d5cff",
-    "acento_escuro": "#5443e0",
+# ---------------------------------------------------------------------- tokens
+_COMPAT = {  # cores que não mudam com o tema (usadas por partes antigas)
     "violeta": "#3f8cff",
-    "verde": "#1fb57d",
-    "verde_escuro": "#14875c",
     "ciano": "#0aa8c9",
     "azul": "#3f6fe0",
     "roxo": "#8a5cff",
-    "vermelho": "#d92e4f",
-    "laranja": "#d97a00",
-    "cinza": "#8a86a3",
 }
 
+TEMAS: dict[str, dict[str, str]] = {
+    "claro": {
+        "fundo": "#eceef4",  # área da conversa
+        "superficie": "#ffffff",  # cabeçalho, cartões, caixa de mensagem
+        "superficie2": "#f5f6fa",  # campos
+        "superficie3": "#e4e6ee",  # hover e pressionado
+        "borda": "#d9dce6",
+        "borda_viva": "#b5b9cc",
+        "texto": "#161925",
+        "suave": "#525870",
+        "fraco": "#878ca1",
+        "acento": "#5141e6",
+        "acento_hover": "#4333d2",
+        "acento_texto": "#ffffff",
+        "acento_suave": "#e6e3fd",
+        "usuario": "#e3e0fc",
+        "usuario_texto": "#1d165c",
+        "vermelho": "#c4233e",
+        "perigo_suave": "#fae3e7",
+        "laranja": "#a85a00",
+        "aviso_suave": "#fff0d9",
+        "aviso_borda": "#f0b660",
+        "verde": "#13805a",
+        "codigo": "#f0f1f7",
+        "codigo_texto": "#3a2f88",
+        "sombra_rolagem": "#c4c7d6",
+    },
+    "escuro": {
+        "fundo": "#0f1117",
+        "superficie": "#171a23",
+        "superficie2": "#1e222e",
+        "superficie3": "#282d3c",
+        "borda": "#272c3a",
+        "borda_viva": "#424961",
+        "texto": "#e7e9f1",
+        "suave": "#a2a8bd",
+        "fraco": "#6d748b",
+        "acento": "#8c7fff",
+        "acento_hover": "#a095ff",
+        "acento_texto": "#120d33",
+        "acento_suave": "#272250",
+        "usuario": "#262150",
+        "usuario_texto": "#e5e1ff",
+        "vermelho": "#ff6b80",
+        "perigo_suave": "#3a1b23",
+        "laranja": "#ffb45c",
+        "aviso_suave": "#33240f",
+        "aviso_borda": "#8a5a1c",
+        "verde": "#3dd69a",
+        "codigo": "#11141c",
+        "codigo_texto": "#c7bfff",
+        "sombra_rolagem": "#3a4055",
+    },
+}
+
+CORES: dict[str, str] = {}
+TEMA_ATUAL = "claro"
+
+
+def _carregar_tokens(nome: str) -> None:
+    global TEMA_ATUAL
+    TEMA_ATUAL = nome
+    CORES.clear()
+    CORES.update(_COMPAT)
+    CORES.update(TEMAS[nome])
+    # nomes antigos, usados por outras partes do app
+    CORES["cinza"] = CORES["fraco"]
+    CORES["acento_escuro"] = CORES["acento_hover"]
+    CORES["verde_escuro"] = CORES["verde"]
+
+
+_carregar_tokens("claro")
+
+FONTE = '"Segoe UI Variable Text", "Segoe UI", "Noto Sans", sans-serif'
+FONTE_TITULO = '"Segoe UI Variable Display", "Segoe UI Semibold", "Segoe UI", sans-serif'
 FONTE_MONO = '"Cascadia Mono", "Cascadia Code", Consolas, monospace'
 
-# Texto e cor de cada estado ({nome} vira o nome de ativação; {detalhe}, o detalhe do estado). A cor é a mesma da bolha e do fundo vivo.
+# Texto e cor de cada estado ({nome} vira o nome de ativação; {detalhe}, o detalhe do estado). A cor é a mesma da bolha.
 ESTADOS: dict[Estado, tuple[str, str]] = {
     Estado.CARREGANDO: ("Inicializando…", "#8a8fa8"),
     Estado.ESPERA: ("Cochilando · diga “{nome}”", "#8b7bff"),
@@ -52,143 +116,174 @@ ESTADOS: dict[Estado, tuple[str, str]] = {
 }
 COR_TRABALHANDO = "#00d1ff"  # a bolha enquanto o Claude usa ferramentas (editando, rodando comandos...)
 
-# Vidro: branco translúcido (alfa de 0 a 255), borda mais clara que o painel e sombra quase nenhuma.
-_VIDRO = "rgba(255, 255, 255, 140)"
-_VIDRO_FORTE = "rgba(255, 255, 255, 190)"
-_VIDRO_BORDA = "rgba(255, 255, 255, 220)"
-_LINHA = "rgba(90, 80, 160, 38)"
 
+def cor_legivel(cor: str) -> str:
+    """A cor de um estado ajustada para texto: mais escura no claro, mais clara no escuro."""
+    from PySide6.QtGui import QColor
+
+    base = QColor(cor)
+    return (base.lighter(115) if TEMA_ATUAL == "escuro" else base.darker(150)).name()
+
+
+# ---------------------------------------------------------------------- folha de estilo
+# Componentes (componentes.py) se identificam pela propriedade "variante"; os nomes de objeto
+# antigos (#primario, #pequeno, #perigo) continuam funcionando como apelidos.
 _ESTILO = """
-QMainWindow { background: @fundo; }
-QDialog { background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #f5f1ff, stop:0.5 #eef0fa, stop:1 #e8f2ff); }
-QWidget { color: @texto; font-family: "Segoe UI"; font-size: 10pt; }
+QMainWindow, QDialog { background: @fundo; }
+QWidget { color: @texto; font-family: @fonte; font-size: 10pt; }
 
-/* cabeçalho: um painel de vidro com a bolha, o nome, o estado e os botões */
-QFrame#cabecalho { background: @vidro; border: 1px solid @vborda; border-radius: 22px; }
-QLabel#marca { font-family: "Segoe UI Semibold", "Segoe UI"; font-size: 13.5pt; font-weight: 600; color: @texto; }
+/* ---------- estrutura da janela ---------- */
+QFrame#topo { background: @superficie; border: none; border-bottom: 1px solid @borda; }
+QLabel#marca { font-family: @titulo; font-size: 15pt; font-weight: 600; color: @texto; }
+QLabel#estado { font-size: 9.5pt; font-weight: 600; }
 QLabel#versao { font-size: 8pt; color: @fraco; }
-QLabel#estado { font-size: 9pt; font-weight: 600; }
-QLabel#chip { background: @vidro; border: 1px solid @vborda; border-radius: 11px; padding: 3px 11px;
-              color: @suave; font-size: 8.5pt; }
-QToolButton#chip { background: @vidro; border: 1px solid @vborda; border-radius: 11px; padding: 3px 11px;
-                   color: @suave; font-size: 8.5pt; }
-QToolButton#chip:hover { background: @vforte; color: @texto; }
-QToolButton#chip::menu-indicator { image: none; width: 0; }
-QToolButton#icone, QToolButton#iconeMic { background: transparent; border: 1px solid transparent; border-radius: 17px;
-                                          padding: 7px; }
-QToolButton#icone:hover, QToolButton#iconeMic:hover { background: @vforte; border-color: @vborda; }
-QToolButton#icone:pressed { background: @vborda; }
-QToolButton#iconeMic:!checked { background: rgba(217, 46, 79, 30); }
-QComboBox#projeto { background: @vidro; border: 1px solid @vborda; border-radius: 17px; padding: 7px 14px; font-weight: 600; }
-QComboBox#projeto:hover { background: @vforte; }
-QPushButton#fantasma { background: @vidro; border: 1px solid @vborda; border-radius: 17px; padding: 7px 14px; color: @texto; }
-QPushButton#fantasma:hover { background: @vforte; }
+QFrame#faixaEstado { border: none; min-height: 2px; max-height: 2px; }
+QFrame#compositor { background: @superficie; border: 1px solid @borda; border-radius: 16px; }
+QFrame#compositor[foco="true"] { border-color: @acento; }
 
-/* conversa: a lista fica transparente para o fundo vivo aparecer */
+/* ---------- botões (componentes.Botao) ---------- */
+QPushButton { background: @superficie; color: @texto; border: 1px solid @borda; border-radius: 10px;
+              padding: 7px 14px; font-weight: 600; }
+QPushButton:hover { background: @superficie2; border-color: @borda_viva; }
+QPushButton:pressed { background: @superficie3; }
+QPushButton:focus { border-color: @acento; }
+QPushButton:disabled { color: @fraco; background: @superficie2; border-color: @borda; }
+
+QPushButton[variante="primario"], QPushButton#primario {
+    background: @acento; color: @acento_texto; border: 1px solid @acento; }
+QPushButton[variante="primario"]:hover, QPushButton#primario:hover { background: @acento_hover; border-color: @acento_hover; }
+QPushButton[variante="primario"]:disabled, QPushButton#primario:disabled {
+    background: @acento_suave; border-color: @acento_suave; color: @fraco; }
+
+QPushButton[variante="fantasma"], QPushButton#fantasma { background: transparent; border-color: transparent; color: @suave; }
+QPushButton[variante="fantasma"]:hover, QPushButton#fantasma:hover { background: @superficie3; color: @texto; }
+
+QPushButton[variante="perigo"], QPushButton#perigo { background: @perigo_suave; border-color: @perigo_suave; color: @vermelho; }
+QPushButton[variante="perigo"]:hover, QPushButton#perigo:hover { border-color: @vermelho; }
+
+QPushButton[tamanho="pequeno"], QPushButton#pequeno { padding: 4px 10px; font-size: 8.5pt; border-radius: 8px; }
+
+QPushButton[variante="redondo"] { background: @acento; border: none; border-radius: 17px; padding: 0; }
+QPushButton[variante="redondo"]:hover { background: @acento_hover; }
+QPushButton[variante="redondo"]:disabled { background: @superficie3; }
+QPushButton[variante="redondoPerigo"] { background: @perigo_suave; border: none; border-radius: 17px; padding: 0; }
+QPushButton[variante="redondoPerigo"]:hover { border: 1px solid @vermelho; }
+
+QFrame#cartaoAprovacao QPushButton[variante="primario"], QFrame#cartaoAprovacao QPushButton#primario {
+    background: @laranja; border-color: @laranja; color: @superficie; }
+
+/* botões de ícone (componentes.BotaoIcone) */
+QToolButton { background: transparent; border: 1px solid transparent; border-radius: 10px; padding: 6px; }
+QToolButton:hover { background: @superficie3; }
+QToolButton:pressed { background: @borda; }
+QToolButton:checked { background: transparent; border-color: transparent; }
+QToolButton:checked:hover { background: @superficie3; }
+QToolButton:focus { border-color: @acento; }
+QToolButton[variante="icone"][alerta="true"] { background: @perigo_suave; }
+QToolButton::menu-indicator { image: none; width: 0; }
+
+/* chips (componentes.Chip) */
+QToolButton[variante="chip"], QLabel[variante="chip"] {
+    background: transparent; border: 1px solid @borda; border-radius: 9px; padding: 3px 10px;
+    color: @suave; font-size: 8.5pt; }
+QToolButton[variante="chip"]:hover { background: @superficie3; color: @texto; }
+QToolButton[variante="chip"]:checked { background: @acento_suave; border-color: @acento; color: @texto; }
+
+/* painel de escolha (componentes.PainelEscolha), que abre dos chips */
+QFrame#painelEscolha { background: @superficie; border: 1px solid @borda_viva; border-radius: 12px; }
+QFrame#divisorPainel { background: @borda; border: none; margin: 0 8px; }
+QLabel#tituloSecao { color: @fraco; font-size: 8.5pt; font-weight: 600; padding: 6px 10px 3px 10px; }
+QFrame#opcao { background: transparent; border: 1px solid transparent; border-radius: 8px; }
+QFrame#opcao:hover { background: @superficie2; border-color: @borda; }
+QFrame#opcao[marcado="true"] { background: @acento_suave; border-color: transparent; }
+QLabel#opcaoTitulo { font-size: 9.5pt; font-weight: 600; color: @texto; }
+QLabel#opcaoDica { font-size: 8.5pt; color: @suave; }
+QLabel#marcaOpcao { border-radius: 4px; background: transparent; border: 1.5px solid @borda_viva; }
+QLabel#marcaOpcao[ligado="true"] { background: @acento; border-color: @acento; }
+
+/* ---------- campos (componentes.CampoTexto / Seletor) ---------- */
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit {
+    background: @superficie2; border: 1px solid @borda; border-radius: 10px; padding: 7px 10px;
+    selection-background-color: @acento_suave; selection-color: @texto; }
+QLineEdit:hover, QComboBox:hover, QSpinBox:hover, QDoubleSpinBox:hover, QPlainTextEdit:hover { border-color: @borda_viva; }
+QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus {
+    border-color: @acento; background: @superficie; }
+QLineEdit:disabled, QComboBox:disabled { color: @fraco; }
+QLineEdit[campo="embutido"], QLineEdit[campo="embutido"]:focus, QLineEdit[campo="embutido"]:hover {
+    background: transparent; border: none; padding: 8px 4px; font-size: 10.5pt; }
+QComboBox[campo="discreto"] { background: transparent; border-color: transparent; font-weight: 600; padding: 6px 10px; }
+QComboBox[campo="discreto"]:hover { background: @superficie3; }
+QComboBox::drop-down { border: none; width: 26px; }
+QComboBox QAbstractItemView { background: @superficie; border: 1px solid @borda; border-radius: 10px; padding: 4px;
+    selection-background-color: @acento_suave; selection-color: @texto; outline: none; }
+QAbstractSpinBox::up-button, QAbstractSpinBox::down-button { width: 16px; border: none; background: transparent; }
+QCheckBox { spacing: 8px; }
+QCheckBox::indicator { width: 16px; height: 16px; border: 1px solid @borda_viva; border-radius: 5px; background: @superficie2; }
+QCheckBox::indicator:hover { border-color: @acento; }
+QCheckBox::indicator:checked { background: @acento; border-color: @acento; }
+
+/* ---------- conversa ---------- */
 QScrollArea { border: none; background: transparent; }
 QWidget#lista { background: transparent; }
-QFrame#bolhaUsuario { background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #6d5cff, stop:1 #3f8cff);
-                      border: none; border-radius: 18px; border-bottom-right-radius: 6px; }
-QLabel#textoUsuario { color: #ffffff; font-size: 10.5pt; }
-QLabel#metaUsuario { color: rgba(255, 255, 255, 190); font-size: 8pt; }
-QFrame#bolhaClaude { background: @vidro; border: 1px solid @vborda; border-radius: 18px; border-top-left-radius: 6px; }
-QLabel#nomeAssistente { font-family: "Segoe UI Semibold", "Segoe UI"; font-size: 9.5pt; font-weight: 600; color: @texto; }
-QFrame#atividade { background: rgba(255, 255, 255, 120); border: 1px solid @vborda; border-radius: 12px; }
-QFrame#cartaoAprovacao { background: rgba(255, 240, 220, 210); border: 1px solid rgba(255, 138, 0, 150); border-radius: 20px; }
-QFrame#cartaoAprovacao QLabel#autor { color: #c96a00; }
-QFrame#cartao { background: @vidro; border: 1px solid @vborda; border-radius: 20px; }
-QLabel#autor { color: @acento; font-size: 8pt; font-weight: 700; letter-spacing: 1px; }
+QFrame#bolhaUsuario { background: @acento; border: none; border-radius: 16px; border-bottom-right-radius: 4px; }
+QLabel#textoUsuario { color: @acento_texto; font-size: 10.5pt; }
+QLabel#metaUsuario { color: @acento_texto; font-size: 8pt; }
+QFrame#bolhaClaude { background: @superficie; border: 1px solid @borda; border-radius: 16px;
+                     border-top-left-radius: 4px; margin-right: 40px; }
+QLabel#nomeAssistente { font-family: @titulo; font-size: 9.5pt; font-weight: 600; color: @texto; }
+QFrame#atividade { background: transparent; border: none; border-left: 2px solid @borda; border-radius: 0; }
+QFrame#cartao { background: @superficie; border: 1px solid @borda; border-radius: 14px; }
+QFrame#cartaoAprovacao { background: @aviso_suave; border: 1px solid @aviso_borda; border-radius: 14px; }
+QFrame#cartaoAprovacao QLabel#autor { color: @laranja; }
+QLabel#autor { color: @acento; font-size: 8.5pt; font-weight: 700; }
 QLabel#acao { color: @suave; font-size: 9pt; }
-QLabel#fala { color: #7a4a00; background: rgba(255, 214, 140, 90); border-left: 3px solid #ffb020;
-              border-radius: 10px; padding: 7px 12px; font-style: italic; }
+QLabel#fala { color: @suave; background: transparent; border: none; border-top: 1px solid @borda;
+              padding: 7px 0 0 0; font-size: 9pt; font-style: italic; }
 QLabel#meta { color: @fraco; font-size: 8.5pt; }
-QLabel#aviso { color: @suave; font-size: 8.5pt; }
+QLabel#aviso { color: @fraco; font-size: 8.5pt; qproperty-alignment: AlignCenter; }
 QLabel#avisoErro { color: @vermelho; font-size: 9pt; }
-QLabel#tituloCartao { font-size: 11.5pt; font-weight: 600; color: @texto; }
-QLabel#detalhe { background: rgba(255, 255, 255, 215); border: 1px solid @linha; border-radius: 10px; padding: 8px;
-                 font-family: @mono; font-size: 9pt; color: #3b2f8a; }
-QFrame#arquivo { background: @vforte; border: 1px solid @vborda; border-radius: 14px; }
+QLabel#tituloCartao { font-family: @titulo; font-size: 11.5pt; font-weight: 600; color: @texto; }
+QLabel#detalhe { background: @codigo; border: 1px solid @borda; border-radius: 8px; padding: 8px;
+                 font-family: @mono; font-size: 9pt; color: @codigo_texto; }
+QFrame#arquivo { background: @superficie2; border: 1px solid @borda; border-radius: 10px; }
 QLabel#nomeArquivo { font-weight: 600; }
-QTextBrowser#texto { background: transparent; border: none; selection-background-color: rgba(109, 92, 255, 70); }
-
-/* rodapé: caixa de mensagem em pílula de vidro */
-QFrame#rodape { background: transparent; border: none; }
-QFrame#compositor { background: @vforte; border: 1px solid @vborda; border-radius: 24px; }
-QLineEdit#entradaChat { background: transparent; border: none; padding: 8px 6px; font-size: 10.5pt; }
-QPushButton#enviarRedondo { background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #6d5cff, stop:1 #3f8cff);
-                            border: none; border-radius: 18px; padding: 0; }
-QPushButton#enviarRedondo:hover { background: @acento; }
-QPushButton#pararRedondo { background: rgba(217, 46, 79, 30); border: none; border-radius: 18px; padding: 0; }
-QPushButton#pararRedondo:hover { background: rgba(217, 46, 79, 55); }
-QLabel#suave { color: @suave; font-size: 8pt; }
+QTextBrowser#texto { background: transparent; border: none; selection-background-color: @acento_suave; }
+QLabel#suave { color: @suave; font-size: 8.5pt; }
 QLabel#rotulo { color: @suave; font-size: 8.5pt; }
 
-/* botões */
-QPushButton, QToolButton { background: @vidro; border: 1px solid @vborda; border-radius: 14px; padding: 7px 15px; }
-QPushButton:hover, QToolButton:hover { background: @vforte; }
-QPushButton:pressed, QToolButton:pressed { background: @vborda; }
-QPushButton:disabled, QToolButton:disabled { color: @fraco; background: rgba(255, 255, 255, 80); }
-QPushButton#primario { background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #6d5cff, stop:1 #3f8cff);
-                       border: none; color: #ffffff; font-weight: 700; }
-QPushButton#primario:hover { background: @acento; }
-QPushButton#primario:disabled { background: rgba(109, 92, 255, 70); color: rgba(255, 255, 255, 200); }
-QFrame#cartaoAprovacao QPushButton#primario { background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #ffb347, stop:1 #ff7a1a);
-                                              color: #3a1a00; }
-QPushButton#perigo { background: rgba(217, 46, 79, 30); border: none; color: @vermelho; }
-QPushButton#perigo:hover { background: rgba(217, 46, 79, 55); }
-QPushButton#pequeno { padding: 4px 11px; font-size: 8.5pt; border-radius: 11px; }
-QToolButton { padding: 4px 8px; font-size: 12pt; }
-
-/* formulários e diálogos */
-QListWidget { background: @vidro; border: 1px solid @vborda; border-radius: 16px; padding: 6px; outline: none; }
-QListWidget::item { padding: 9px 8px; border-radius: 10px; margin: 1px 0; }
-QListWidget::item:hover { background: @vforte; }
-QListWidget::item:selected { background: rgba(109, 92, 255, 38); color: @texto; }
+/* ---------- listas, abas, menus ---------- */
+QListWidget { background: @superficie; border: 1px solid @borda; border-radius: 12px; padding: 6px; outline: none; }
+QListWidget::item { padding: 9px 8px; border-radius: 8px; margin: 1px 0; }
+QListWidget::item:hover { background: @superficie2; }
+QListWidget::item:selected { background: @acento_suave; color: @texto; }
 QSplitter::handle { background: transparent; width: 8px; }
-QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit {
-    background: @vforte; border: 1px solid @vborda; border-radius: 12px; padding: 6px 10px;
-    selection-background-color: rgba(109, 92, 255, 70); selection-color: @texto; }
-QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus { border-color: @acento; }
-QComboBox::drop-down { border: none; width: 26px; }
-QComboBox QAbstractItemView { background: #ffffff; border: 1px solid @borda; border-radius: 10px; padding: 4px;
-                              selection-background-color: rgba(109, 92, 255, 38); selection-color: @texto; outline: none; }
-QTabWidget::pane { background: @vidro; border: 1px solid @vborda; border-radius: 18px; top: -1px; }
-QTabBar::tab { background: transparent; border: none; padding: 7px 14px; margin-right: 4px; color: @suave; border-radius: 12px; }
-QTabBar::tab:selected { background: @vforte; color: @texto; }
+QTabWidget::pane { background: @superficie; border: 1px solid @borda; border-radius: 12px; top: -1px; }
+QTabBar::tab { background: transparent; border: none; padding: 7px 12px; margin-right: 2px; color: @suave;
+               border-bottom: 2px solid transparent; }
+QTabBar::tab:selected { color: @texto; border-bottom-color: @acento; }
 QTabBar::tab:hover { color: @texto; }
-QScrollBar:vertical { background: transparent; width: 9px; margin: 3px; }
-QScrollBar::handle:vertical { background: rgba(90, 80, 160, 60); border-radius: 4px; min-height: 30px; }
-QScrollBar::handle:vertical:hover { background: rgba(90, 80, 160, 110); }
+QScrollBar:vertical { background: transparent; width: 10px; margin: 3px; }
+QScrollBar::handle:vertical { background: @sombra_rolagem; border-radius: 4px; min-height: 30px; }
+QScrollBar::handle:vertical:hover { background: @borda_viva; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
-QScrollBar:horizontal { background: transparent; height: 9px; margin: 3px; }
-QScrollBar::handle:horizontal { background: rgba(90, 80, 160, 60); border-radius: 4px; min-width: 30px; }
+QScrollBar:horizontal { background: transparent; height: 10px; margin: 3px; }
+QScrollBar::handle:horizontal { background: @sombra_rolagem; border-radius: 4px; min-width: 30px; }
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
-QAbstractSpinBox::up-button, QAbstractSpinBox::down-button { width: 16px; border: none; background: transparent; }
-QAbstractSpinBox::up-arrow { image: none; width: 0; height: 0; border-left: 4px solid transparent;
-    border-right: 4px solid transparent; border-bottom: 5px solid @suave; }
-QAbstractSpinBox::down-arrow { image: none; width: 0; height: 0; border-left: 4px solid transparent;
-    border-right: 4px solid transparent; border-top: 5px solid @suave; }
-QProgressBar { background: rgba(255, 255, 255, 150); border: none; border-radius: 4px; max-height: 8px; }
-QProgressBar::chunk { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #6d5cff, stop:1 #3f8cff); border-radius: 4px; }
-QToolTip { background: #ffffff; color: @texto; border: 1px solid @borda; border-radius: 8px; padding: 5px 8px; }
-QMenu { background: rgba(255, 255, 255, 245); border: 1px solid @borda; border-radius: 12px; padding: 6px; }
-QMenu::item { padding: 7px 18px; border-radius: 8px; }
-QMenu::item:selected { background: rgba(109, 92, 255, 32); color: @texto; }
+QProgressBar { background: @superficie3; border: none; border-radius: 3px; max-height: 6px; }
+QProgressBar::chunk { background: @acento; border-radius: 3px; }
+QToolTip { background: @superficie; color: @texto; border: 1px solid @borda; border-radius: 6px; padding: 5px 8px; }
+QMenu { background: @superficie; border: 1px solid @borda; border-radius: 10px; padding: 5px; }
+QMenu::item { padding: 7px 18px; border-radius: 6px; }
+QMenu::item:selected { background: @acento_suave; color: @texto; }
+QMenu::item:disabled { color: @fraco; }
 QMenu::separator { height: 1px; background: @borda; margin: 4px 8px; }
-QCheckBox::indicator { width: 16px; height: 16px; border: 1px solid @borda_viva; border-radius: 6px; background: @vforte; }
-QCheckBox::indicator:checked { background: @acento; border-color: @acento; }
+QDialogButtonBox QPushButton { min-width: 84px; }
 """
 
 
 def _montar_estilo() -> str:
-    texto = (
-        _ESTILO.replace("@mono", FONTE_MONO)
-        .replace("@vidro", _VIDRO)
-        .replace("@vforte", _VIDRO_FORTE)
-        .replace("@vborda", _VIDRO_BORDA)
-        .replace("@linha", _LINHA)
-    )
+    texto = _ESTILO.replace("@mono", FONTE_MONO).replace("@titulo", FONTE_TITULO).replace("@fonte", FONTE)
     for nome in sorted(CORES, key=len, reverse=True):  # "@superficie2" antes de "@superficie"
         texto = texto.replace(f"@{nome}", CORES[nome])
     return texto
@@ -198,13 +293,11 @@ ESTILO = _montar_estilo()
 
 
 def estilo_completo() -> str:
-    """O estilo mais as setinhas das listas e dos campos de número, desenhadas na hora (precisa do app Qt).
-
-    O Qt não desenha setas com o truque de bordas do CSS; com imagens, elas aparecem certinhas.
-    """
+    """O estilo mais as setinhas das listas e dos campos de número, desenhadas na hora (precisa do app Qt)."""
     import tempfile
     from pathlib import Path
 
+    estilo = _montar_estilo()
     try:
         from PySide6.QtCore import QPointF, Qt
         from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
@@ -212,7 +305,7 @@ def estilo_completo() -> str:
         pasta = Path(tempfile.gettempdir()) / "hercules-tema"
         pasta.mkdir(parents=True, exist_ok=True)
 
-        def seta(nome: str, pontos: tuple[tuple[float, float], ...], cor: str = CORES["suave"], lado: int = 24) -> str:
+        def seta(nome: str, pontos: tuple[tuple[float, float], ...], cor: str, lado: int = 24) -> str:
             imagem = QImage(lado, lado, QImage.Format.Format_ARGB32)
             imagem.fill(Qt.GlobalColor.transparent)
             pintor = QPainter(imagem)
@@ -226,18 +319,93 @@ def estilo_completo() -> str:
                 caminho.lineTo(QPointF(*ponto))
             pintor.drawPath(caminho)
             pintor.end()
-            arquivo = pasta / f"{nome}.png"
+            arquivo = pasta / f"{nome}-{TEMA_ATUAL}.png"
             imagem.save(str(arquivo))
             return arquivo.as_posix()
 
-        baixo = seta("baixo", ((6, 9), (12, 15), (18, 9)))
-        cima = seta("cima", ((6, 15), (12, 9), (18, 15)))
-        marca = seta("marca", ((4, 8.5), (7, 11.5), (12.5, 4.5)), "#ffffff", 16)
+        baixo = seta("baixo", ((6, 9), (12, 15), (18, 9)), CORES["suave"])
+        cima = seta("cima", ((6, 15), (12, 9), (18, 15)), CORES["suave"])
+        marca = seta("marca", ((4, 8.5), (7, 11.5), (12.5, 4.5)), CORES["acento_texto"], 16)
     except Exception:
-        return ESTILO
-    return ESTILO + f"""
+        return estilo
+    return estilo + f"""
 QComboBox::down-arrow {{ image: url({baixo}); width: 12px; height: 12px; border: none; margin-right: 8px; }}
 QAbstractSpinBox::down-arrow {{ image: url({baixo}); width: 10px; height: 10px; border: none; }}
 QAbstractSpinBox::up-arrow {{ image: url({cima}); width: 10px; height: 10px; border: none; }}
 QCheckBox::indicator:checked {{ image: url({marca}); }}
 """
+
+
+# ---------------------------------------------------------------------- troca de tema
+_notificador = None
+_preferencia = "sistema"
+
+
+def notificador():
+    """Objeto Qt com o sinal ``mudou`` (emitido depois de cada troca de tema)."""
+    global _notificador
+    if _notificador is None:
+        from PySide6.QtCore import QObject, Signal
+
+        class _Notificador(QObject):
+            mudou = Signal()
+
+        _notificador = _Notificador()
+    return _notificador
+
+
+def resolver(preferencia: str) -> str:
+    """"claro", "escuro" ou "sistema" (segue o Windows) → "claro" ou "escuro"."""
+    if preferencia in TEMAS:
+        return preferencia
+    try:
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QGuiApplication
+
+        if QGuiApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark:
+            return "escuro"
+    except Exception:
+        pass
+    return "claro"
+
+
+def aplicar(preferencia: str = "sistema") -> None:
+    """Carrega os tokens, troca a folha de estilo do app e avisa os componentes."""
+    global _preferencia, ESTILO
+    from PySide6.QtWidgets import QApplication
+
+    primeira = _notificador is None
+    _preferencia = preferencia
+    _carregar_tokens(resolver(preferencia))
+    ESTILO = _montar_estilo()
+    app = QApplication.instance()
+    if app is not None:
+        app.setStyleSheet(estilo_completo())
+        if primeira:
+            try:
+                app.styleHints().colorSchemeChanged.connect(lambda *_: _preferencia == "sistema" and aplicar("sistema"))
+            except Exception:
+                pass
+        for janela in app.topLevelWidgets():
+            barra_de_titulo(janela)
+    notificador().mudou.emit()
+
+
+def barra_de_titulo(janela) -> None:
+    """No Windows, deixa a barra de título escura no tema escuro (sem efeito fora do Windows)."""
+    import sys
+
+    from PySide6.QtWidgets import QDialog, QMainWindow
+
+    if sys.platform != "win32" or not isinstance(janela, (QMainWindow, QDialog)) or not janela.isVisible():
+        return
+    try:
+        import ctypes
+
+        valor = ctypes.c_int(1 if TEMA_ATUAL == "escuro" else 0)
+        hwnd = int(janela.winId())
+        for atributo in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE (e o número antigo)
+            if ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, atributo, ctypes.byref(valor), ctypes.sizeof(valor)) == 0:
+                break
+    except Exception:
+        pass

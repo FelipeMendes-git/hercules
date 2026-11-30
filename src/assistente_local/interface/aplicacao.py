@@ -13,7 +13,7 @@ from ..controlador import Controlador
 from ..marca import ID_APP, NOME_APP
 from . import icones
 from .janela import JanelaPrincipal
-from .tema import estilo_completo
+from . import tema
 
 
 class _Sinais(QObject):
@@ -39,13 +39,13 @@ def criar_aplicacao() -> QApplication:
     if sys.platform.startswith("linux"):
         app.setDesktopFileName("hercules")  # liga a janela ao atalho hercules.desktop (ícone no Wayland)
     app.setQuitOnLastWindowClosed(False)
-    app.setStyleSheet(estilo_completo())
     app.setWindowIcon(icones.icone_app())
     return app
 
 
 def executar(cfg: cfgmod.Config, ja_aberto: bool = False, na_bandeja: bool = False) -> int:
     app = criar_aplicacao()
+    tema.aplicar(cfg.interface.tema)
     if ja_aberto:
         if not na_bandeja:
             QMessageBox.information(

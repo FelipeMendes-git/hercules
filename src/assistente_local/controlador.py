@@ -918,12 +918,16 @@ class Controlador:
         mudancas = {campo: valor for campo, valor in mudancas.items() if getattr(atual, campo) != valor}
         if not mudancas:
             return
-        modelo = nome_do_modelo(mudancas.get("modelo", atual.modelo))
-        esforco = rotulo_esforco(mudancas.get("esforco", atual.esforco))
-        if self._pensando:  # o Claude Code só fecha depois desta resposta (a ponte faz um pedido por vez)
-            self._emitir(ev.Aviso(f"{modelo} com esforço {esforco} vale a partir da próxima resposta."))
+        if set(mudancas) == {"modo_permissao"}:
+            descricao = f"permissões em {rotulo_permissao(mudancas['modo_permissao']).lower()}"
         else:
-            self._emitir(ev.Aviso(f"Agora: {modelo} com esforço {esforco}."))
+            modelo = nome_do_modelo(mudancas.get("modelo", atual.modelo))
+            esforco = rotulo_esforco(mudancas.get("esforco", atual.esforco))
+            descricao = f"{modelo} com esforço {esforco}"
+        if self._pensando:  # o Claude Code só fecha depois desta resposta (a ponte faz um pedido por vez)
+            self._emitir(ev.Aviso(f"{descricao[:1].upper()}{descricao[1:]} vale a partir da próxima resposta."))
+        else:
+            self._emitir(ev.Aviso(f"Agora: {descricao}."))
         await self._mudar_claude(**mudancas)
 
     async def _mudar_claude(self, **mudancas) -> None:

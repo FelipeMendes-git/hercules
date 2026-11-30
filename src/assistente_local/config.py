@@ -218,6 +218,7 @@ class Projetos:
 
 @dataclass
 class Interface:
+    tema: str = "sistema"  # "sistema" (segue o Windows), "claro" ou "escuro"
     iniciar_minimizado: bool = False
     fechar_para_bandeja: bool = True
     sempre_no_topo: bool = False

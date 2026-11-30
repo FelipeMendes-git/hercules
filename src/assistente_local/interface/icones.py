@@ -9,16 +9,43 @@ _TAMANHOS = (16, 20, 24, 32, 40, 48, 64, 128, 256)
 _cache: dict[str, QIcon] = {}
 
 
-def icone_app(cor: str | None = None) -> QIcon:
-    """A bolha do Orbe (círculo perfeito, sem halo nem onda). A cor muda conforme o estado (na bandeja)."""
-    from ..eventos import Estado
-    from .orbe import _girar_matiz, _misturar
-    from .tema import ESTADOS
+# As cores do ícone padrão: um giro pelas cores dos estados (violeta, azul, ciano, verde, rosa).
+_CORES_ICONE = ("#7b5cff", "#3f8cff", "#14d2e6", "#2ee6a0", "#ff4f8b", "#c45cff", "#7b5cff")
 
-    cor = cor or ESTADOS[Estado.FALANDO][1]
-    if cor in _cache:
-        return _cache[cor]
-    base = QColor(cor)
+
+def _contorno_falando(centro: QPointF, raio: float):
+    """O contorno do ícone: um círculo."""
+    import math
+
+    from PySide6.QtGui import QPainterPath
+
+    caminho = QPainterPath()
+    passos = 120
+    for i in range(passos + 1):
+        a = math.tau * i / passos
+        r = raio
+        ponto = QPointF(centro.x() + r * math.cos(a), centro.y() + r * math.sin(a))
+        if i == 0:
+            caminho.moveTo(ponto)
+        else:
+            caminho.lineTo(ponto)
+    caminho.closeSubpath()
+    return caminho
+
+
+def icone_app(cor: str | None = None) -> QIcon:
+    """A bolha do Hércules: redonda, com manchas de cor que se misturam. Com ``cor`` (a bandeja, conforme o
+    estado), as cores giram em volta da cor do estado."""
+    from .orbe import _girar_matiz
+
+    chave = cor or "padrao"
+    if chave in _cache:
+        return _cache[chave]
+    if cor:
+        base = QColor(cor)
+        cores = [_girar_matiz(base, g).name() for g in (-40, -15, 15, 40, 15, -15, -40)]
+    else:
+        cores = list(_CORES_ICONE)
     icone = QIcon()
     for tamanho in _TAMANHOS:
         imagem = QPixmap(tamanho, tamanho)
@@ -28,20 +55,31 @@ def icone_app(cor: str | None = None) -> QIcon:
         pintor.setPen(Qt.PenStyle.NoPen)
         centro = QPointF(tamanho / 2, tamanho / 2)
         raio = tamanho * 0.47
-        tinta = QLinearGradient(centro.x() - raio, centro.y() - raio, centro.x() + raio, centro.y() + raio)
-        tinta.setColorAt(0.0, QColor(_misturar(_girar_matiz(base, -35).name(), "#ffffff", 0.15)))
-        tinta.setColorAt(0.55, base)
-        tinta.setColorAt(1.0, _girar_matiz(base, 40))
-        pintor.setBrush(tinta)
-        pintor.drawEllipse(centro, raio, raio)
-        luz = QRadialGradient(QPointF(centro.x() - raio * 0.35, centro.y() - raio * 0.4), raio * 0.8)
-        luz.setColorAt(0.0, QColor(255, 255, 255, 115))
-        luz.setColorAt(1.0, QColor(255, 255, 255, 0))
-        pintor.setBrush(luz)
-        pintor.drawEllipse(centro, raio, raio)  # o reflexo cabe dentro do círculo
+        contorno = _contorno_falando(centro, raio)
+        # manchas de cor que se misturam (como tinta), recortadas pelo contorno
+        pintor.setClipPath(contorno)
+        pintor.fillPath(contorno, QColor(cores[0]))
+        manchas = ((-0.55, -0.45, cores[1]), (0.6, -0.35, cores[5]), (0.55, 0.6, cores[4]),
+                   (-0.6, 0.55, cores[3]), (-0.15, 0.05, cores[2]))
+        for dx, dy, c in manchas:
+            ponto = QPointF(centro.x() + dx * raio, centro.y() + dy * raio)
+            mancha = QRadialGradient(ponto, raio * 1.05)
+            forte, nada = QColor(c), QColor(c)
+            nada.setAlpha(0)
+            mancha.setColorAt(0.0, forte)
+            mancha.setColorAt(1.0, nada)
+            pintor.fillRect(imagem.rect(), mancha)
+        pintor.setClipping(False)
+        # miolo mais claro, para dar volume
+        miolo = QRadialGradient(QPointF(centro.x() - raio * 0.25, centro.y() - raio * 0.3), raio * 1.0)
+        miolo.setColorAt(0.0, QColor(255, 255, 255, 150))
+        miolo.setColorAt(0.45, QColor(255, 255, 255, 40))
+        miolo.setColorAt(1.0, QColor(255, 255, 255, 0))
+        pintor.setBrush(miolo)
+        pintor.drawPath(contorno)
         pintor.end()
         icone.addPixmap(imagem)
-    _cache[cor] = icone
+    _cache[chave] = icone
     return icone
 
 
@@ -98,6 +136,20 @@ def _tracar(pintor: QPainter, nome: str, s: float) -> None:
     elif nome == "parar":
         pintor.setBrush(pintor.pen().color())
         pintor.drawRoundedRect(QRectF(s * 0.30, s * 0.30, s * 0.40, s * 0.40), s * 0.06, s * 0.06)
+    elif nome == "sol":
+        import math
+
+        pintor.drawEllipse(QPointF(m, m), s * 0.17, s * 0.17)
+        for i in range(8):
+            a = math.pi * 2 * i / 8
+            pintor.drawLine(QPointF(m + s * 0.29 * math.cos(a), m + s * 0.29 * math.sin(a)),
+                            QPointF(m + s * 0.40 * math.cos(a), m + s * 0.40 * math.sin(a)))
+    elif nome == "lua":
+        caminho = QPainterPath()
+        caminho.addEllipse(QPointF(m, m), s * 0.34, s * 0.34)
+        recorte = QPainterPath()
+        recorte.addEllipse(QPointF(m + s * 0.2, m - s * 0.16), s * 0.28, s * 0.28)
+        pintor.drawPath(caminho.subtracted(recorte))
     elif nome == "mais":
         pintor.drawLine(QPointF(m, s * 0.22), QPointF(m, s * 0.78))
         pintor.drawLine(QPointF(s * 0.22, m), QPointF(s * 0.78, m))

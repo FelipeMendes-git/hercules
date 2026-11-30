@@ -147,8 +147,9 @@ class RotuloElidido(QLabel):
 
 
 def botao_pequeno(texto: str, acao: Callable[[], None], dica: str = "") -> QPushButton:
-    botao = QPushButton(texto)
-    botao.setObjectName("pequeno")
+    from .componentes import Botao
+
+    botao = Botao(texto, tamanho="pequeno")
     if dica:
         botao.setToolTip(dica)
     botao.clicked.connect(lambda _marcado=False: acao())
@@ -273,10 +274,7 @@ class BlocoResposta(QFrame):
         topo.setSpacing(8)
         ponto = QLabel()
         ponto.setFixedSize(10, 10)
-        ponto.setStyleSheet(
-            f"background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {CORES['acento']}, stop:1 {CORES['violeta']});"
-            "border-radius: 5px;"
-        )
+        ponto.setStyleSheet(f"background: {CORES['acento']}; border-radius: 5px;")
         topo.addWidget(ponto)
         topo.addWidget(rotulo(NOME_APP, "nomeAssistente", selecionavel=False), 1)
         self._coluna.addLayout(topo)
@@ -319,7 +317,7 @@ class BlocoResposta(QFrame):
         if fim.arquivos:
             self._coluna.addWidget(ChipsArquivos(fim.arquivos))
         if fim.fala:
-            fala = rotulo(f"“{fim.fala}”", "fala")
+            fala = rotulo(f"Falou: “{fim.fala}”", "fala")
             fala.setToolTip("O que foi falado em voz alta")
             self._coluna.addWidget(fala)
         partes = []

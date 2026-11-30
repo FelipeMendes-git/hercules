@@ -611,6 +611,8 @@ class DialogoConfiguracoes(QDialog):
         i = self._cfg.interface
         aba = QWidget()
         form = QFormLayout(aba)
+        self._tema = _combo([("sistema", "Igual ao sistema"), ("claro", "Claro"), ("escuro", "Escuro")], i.tema)
+        form.addRow("Tema", self._tema)
         self._minimizado = QCheckBox("Abrir escondido na bandeja (perto do relógio)")
         self._minimizado.setChecked(i.iniciar_minimizado)
         self._bandeja = QCheckBox("Fechar a janela deixa o assistente ouvindo na bandeja")
@@ -726,6 +728,7 @@ class DialogoConfiguracoes(QDialog):
         c.projetos.ignorar = _separar(self._ignorar.text())
         c.projetos.comecar_sem_projeto = self._sem_projeto.isChecked()
         c.projetos.projeto_inicial = self._projeto_inicial.text().strip()
+        c.interface.tema = self._tema.currentData()
         c.interface.iniciar_minimizado = self._minimizado.isChecked()
         c.interface.fechar_para_bandeja = self._bandeja.isChecked()
         c.interface.sempre_no_topo = self._no_topo.isChecked()
