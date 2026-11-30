@@ -17,6 +17,8 @@ dependencies = [
     "sounddevice>=0.5.2",
     "PySide6-Essentials>=6.8",
     "tomli-w>=1.0",
+    # YouTube Music: busca, playlists do usuário e links para tocar (biblioteca não oficial).
+    "ytmusicapi>=1.10",
     "pywin32>=306; sys_platform == 'win32'",
     # Controle de música (painel de mídia do Windows): pular, voltar, pausar sem trocar de janela.
     "winrt-runtime>=3.0; sys_platform == 'win32'",

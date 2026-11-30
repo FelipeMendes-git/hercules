@@ -228,7 +228,7 @@ def descrever_ferramenta(nome: str, entrada: dict) -> tuple[str, str]:
         return "Editando o notebook.", f"Editando {_caminho(entrada) or 'o notebook'}"
     if nome in FERRAMENTAS_DE_COMANDO:
         comando = " ".join(str(entrada.get("command", "")).split())
-        return "Rodando um comando.", f"Rodando: {comando[:240]}"
+        return "", f"Rodando: {comando[:240]}"  # comandos não são narrados em voz, só aparecem na tela
     if nome == "ToolSearch":
         return "Buscando a ferramenta certa.", "Buscando a ferramenta certa"
     if nome == "Skill":
@@ -261,6 +261,8 @@ def descrever_ferramenta(nome: str, entrada: dict) -> tuple[str, str]:
         }
         detalhe = detalhes.get(acao, f"Usando a ferramenta do app {acao}")
         return f"{detalhe}.", detalhe
+    if nome.startswith("mcp__youtube_music__"):
+        return "", "YouTube Music: " + nome.removeprefix("mcp__youtube_music__").replace("_", " ")
     if nome.startswith("mcp__"):
         partes = nome.split("__")
         servidor = partes[1] if len(partes) > 2 else ""

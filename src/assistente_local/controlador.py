@@ -1522,7 +1522,7 @@ class Controlador:
         return achados[:10]
 
     def _narrar(self, frase: str, inicio_turno: float) -> None:
-        if not self.cfg.claude.narrar_progresso or self._falando or self._aprovacao is not None:
+        if not frase or not self.cfg.claude.narrar_progresso or self._falando or self._aprovacao is not None:
             return
         agora = time.monotonic()
         if agora - inicio_turno < 6.0 or agora - self._ultima_narracao < 12.0:

@@ -41,7 +41,7 @@ from claude_agent_sdk import (
     tool,
 )
 
-from . import plataforma, tela
+from . import plataforma, tela, youtube_music
 from .marca import ID_APP, NOME_APP, VERSAO
 from .texto_fala import FERRAMENTAS_DE_COMANDO, descrever_ferramenta
 
@@ -674,6 +674,9 @@ class PonteClaude:
         servidores = {}
         if self._acoes is not None:
             servidores["app"] = create_sdk_mcp_server("app", "1.0.0", criar_ferramentas_do_app(self._acoes))
+        servidores[youtube_music.NOME_SERVIDOR] = create_sdk_mcp_server(
+            youtube_music.NOME_SERVIDOR, "1.0.0", youtube_music.criar_ferramentas()
+        )
         return ClaudeAgentOptions(
             cwd=cwd,
             cli_path=self._cli,
@@ -687,6 +690,8 @@ class PonteClaude:
             model=self.cfg.modelo or None,
             effort=self.cfg.esforco or None,
             enable_file_checkpointing=True,
+            # O padrão do SDK é 1 MB por mensagem; o print do ver_tela (PNG em base64) passa disso fácil.
+            max_buffer_size=64 * 1024 * 1024,
             extra_args={"replay-user-messages": None},
             stderr=self._guardar_stderr,
             client_app=f"{ID_APP}/{VERSAO}",
@@ -836,7 +841,7 @@ class PonteClaude:
     async def _permissao(self, ferramenta: str, entrada: dict, contexto: ToolPermissionContext):
         if ferramenta.startswith(PREFIXO_APP):
             return PermissionResultAllow()  # ferramentas do próprio app: o usuário pediu por voz
-        if ferramenta.startswith("mcp__spotify__"):
+        if ferramenta.startswith(("mcp__spotify__", youtube_music.PREFIXO)):
             return PermissionResultAllow()  # tocar, pausar, pular: baixo risco e já foi pedido por voz
         chave = chave_permissao(ferramenta, entrada)
         if chave in self._permitidos:
