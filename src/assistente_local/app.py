@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 
 from . import ambiente, config, logs
@@ -15,7 +16,7 @@ _trava_instancia = None  # mantém o mutex vivo enquanto o app roda
 def _argumentos(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="hercules", description=f"{NOME_APP} {VERSAO}")
     parser.add_argument("--console", action="store_true", help="roda sem janela, mostrando tudo no terminal")
-    parser.add_argument("--bandeja", action="store_true", help="abre escondido na bandeja (ao iniciar com o Windows)")
+    parser.add_argument("--bandeja", action="store_true", help="abre escondido na bandeja (ao iniciar com o sistema)")
     parser.add_argument("--debug", action="store_true", help="grava mais detalhes no log")
     return parser.parse_args(argv)
 
@@ -25,13 +26,10 @@ def _prioridade_baixa() -> None:
 
     O Claude Code, aberto por este processo, herda a mesma prioridade.
     """
-    if sys.platform != "win32":
-        return
     try:
-        import win32api
-        import win32process
+        from . import plataforma
 
-        win32process.SetPriorityClass(win32api.GetCurrentProcess(), win32process.BELOW_NORMAL_PRIORITY_CLASS)
+        plataforma.prioridade_baixa()
     except Exception as erro:
         logging.getLogger(__name__).warning("Não consegui baixar a prioridade: %s", erro)
 
@@ -40,6 +38,15 @@ def _sou_a_unica_instancia() -> bool:
     """Evita dois assistentes ouvindo o mesmo microfone (e respondendo em dobro)."""
     global _trava_instancia
     if sys.platform != "win32":
+        import fcntl
+
+        from . import plataforma
+
+        _trava_instancia = open(plataforma.pasta_runtime() / f"{ID_APP}.trava", "w")  # noqa: SIM115
+        try:
+            fcntl.flock(_trava_instancia, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return False
         return True
     import win32api
     import win32event
@@ -50,6 +57,9 @@ def _sou_a_unica_instancia() -> bool:
 
 
 def main(argv: list[str] | None = None) -> int:
+    for nome in ("stdout", "stderr"):  # pythonw não tem console: bibliotecas que escrevem nele quebram
+        if getattr(sys, nome) is None:
+            setattr(sys, nome, open(os.devnull, "w", encoding="utf-8"))  # noqa: SIM115
     args = _argumentos(sys.argv[1:] if argv is None else argv)
     logs.configurar(logging.DEBUG if args.debug else logging.INFO, console=args.console)
     log = logging.getLogger(__name__)

@@ -1,8 +1,16 @@
-"""Voz sintética: Kokoro (natural, roda no PC) ou a voz do Windows (SAPI) como reserva."""
+"""Voz sintética: Kokoro (natural, roda no PC) ou a voz do sistema como reserva.
+
+A voz do sistema é a do Windows (SAPI) no Windows e o eSpeak NG no Linux.
+"""
 
 from __future__ import annotations
 
+import io
 import logging
+import shutil
+import subprocess
+import sys
+import wave
 from typing import Protocol
 
 import numpy as np
@@ -14,6 +22,12 @@ log = logging.getLogger(__name__)
 VOZES_KOKORO = {"pf_dora": "Dora (feminina)", "pm_alex": "Alex (masculina)", "pm_santa": "Santa (masculina)"}
 # Voz do Windows do mesmo gênero, sugerida como reserva para cada voz do Kokoro.
 RESERVA_WINDOWS = {"pf_dora": "Maria", "pm_alex": "Daniel", "pm_santa": "Daniel"}
+# No Linux a reserva é o eSpeak NG, com variantes de voz feminina e masculina.
+RESERVA_LINUX = {"pf_dora": "pt-br+f3", "pm_alex": "pt-br+m3", "pm_santa": "pt-br+m1"}
+VOZES_ESPEAK = ["pt-br", "pt-br+f2", "pt-br+f3", "pt-br+f4", "pt-br+m1", "pt-br+m3", "pt-br+m7", "pt"]
+if sys.platform != "win32":
+    RESERVA_WINDOWS = RESERVA_LINUX
+NOME_VOZ_SISTEMA = "voz do Windows" if sys.platform == "win32" else "voz do sistema (eSpeak)"
 # Vozes "OneCore" do Windows (onde fica a Daniel): o app só lê a lista, sem mexer no registro.
 _CATEGORIA_ONECORE = r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech_OneCore\Voices"
 
@@ -108,7 +122,43 @@ class VozWindows:
         return dados
 
 
+class VozEspeak:
+    """Voz do eSpeak NG (Linux). Robótica, mas leve e sem download: é a reserva do Kokoro."""
+
+    motor = "sapi"  # mesmo nome de motor da config: "voz do sistema"
+
+    def __init__(self, nome_voz: str = "pt-br", velocidade: float = 1.0):
+        self._programa = shutil.which("espeak-ng") or shutil.which("espeak")
+        if not self._programa:
+            raise RuntimeError("instale o espeak-ng para ter a voz de reserva (sudo apt install espeak-ng)")
+        # A config pode trazer um nome do Windows ("Daniel"): no Linux isso vira a voz pt-br padrão.
+        self.nome_voz = nome_voz if nome_voz and nome_voz.lower().startswith("pt") else "pt-br"
+        self.velocidade = float(velocidade)
+        self.taxa = 22050
+        self.descricao = f"voz do sistema (eSpeak, {self.nome_voz})"
+
+    def sintetizar(self, texto: str) -> np.ndarray:
+        texto = pronuncia.aplicar(texto)
+        palavras_por_minuto = str(max(80, min(400, int(round(170 * self.velocidade)))))
+        saida = subprocess.run(
+            [self._programa, "--stdout", "-v", self.nome_voz, "-s", palavras_por_minuto, texto],
+            capture_output=True,
+            timeout=60,
+            check=True,
+        )
+        with wave.open(io.BytesIO(saida.stdout)) as onda:
+            self.taxa = onda.getframerate()
+            canais = onda.getnchannels()
+            dados = np.frombuffer(onda.readframes(onda.getnframes()), dtype=np.int16).astype(np.float32) / 32768.0
+        if canais == 2:
+            dados = dados.reshape(-1, 2).mean(axis=1)
+        return dados
+
+
 def vozes_windows() -> list[str]:
+    """As vozes do sistema que dá para escolher (SAPI no Windows, variantes do eSpeak no Linux)."""
+    if sys.platform != "win32":
+        return list(VOZES_ESPEAK) if (shutil.which("espeak-ng") or shutil.which("espeak")) else []
     try:
         import pythoncom
 
@@ -124,7 +174,7 @@ def vozes_windows() -> list[str]:
 def descrever(cfg_voz) -> str:
     if cfg_voz.motor == "kokoro":
         return f"Kokoro, {VOZES_KOKORO.get(cfg_voz.voz, cfg_voz.voz)}"
-    return f"voz do Windows ({cfg_voz.voz_sapi or 'padrão'})"
+    return f"{NOME_VOZ_SISTEMA} ({cfg_voz.voz_sapi or 'padrão'})"
 
 
 def criar(cfg_voz, progresso: modelos.Progresso | None = None) -> MotorVoz:
@@ -134,5 +184,8 @@ def criar(cfg_voz, progresso: modelos.Progresso | None = None) -> MotorVoz:
                 modelos.baixar_kokoro(progresso)
             return VozKokoro(cfg_voz.voz, cfg_voz.velocidade)
         except Exception as erro:
-            log.warning("Kokoro indisponível (%s). Usando a voz do Windows.", erro)
+            log.warning("Kokoro indisponível (%s). Usando a %s.", erro, NOME_VOZ_SISTEMA)
+    if sys.platform != "win32":
+        nome = cfg_voz.voz_sapi if (cfg_voz.voz_sapi or "").lower().startswith("pt") else RESERVA_LINUX.get(cfg_voz.voz, "pt-br")
+        return VozEspeak(nome, cfg_voz.velocidade)
     return VozWindows(cfg_voz.voz_sapi, cfg_voz.velocidade)

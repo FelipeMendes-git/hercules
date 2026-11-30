@@ -118,3 +118,73 @@ def test_escolher_modelo_na_janela_troca_e_ignora_o_que_ja_esta(tmp_path, monkey
     assert config.carregar().claude.modelo == "claude-sonnet-5-5"
     aviso = next(e for e in eventos if isinstance(e, ev.Aviso))
     assert "Sonnet 5.5" in aviso.mensagem and "próxima resposta" in aviso.mensagem
+
+
+def _preparar_acordar(controlador, monkeypatch, tempo_whisper=0.0, travar_claude=None):
+    """Troca as três cargas do acordar por versões falsas e devolve a lista do que foi acontecendo."""
+    import asyncio
+
+    ordem = []
+
+    async def garantir_voz():
+        await asyncio.sleep(0.01)
+        ordem.append("voz")
+        return True
+
+    async def preaquecer():
+        if travar_claude is not None:
+            await travar_claude.wait()
+        ordem.append("claude")
+
+    def carregar_principal():
+        import time
+
+        time.sleep(tempo_whisper)
+        ordem.append("whisper")
+
+    monkeypatch.setattr(controlador, "_garantir_voz", garantir_voz)
+    monkeypatch.setattr(controlador, "_preaquecer_claude", preaquecer)
+    monkeypatch.setattr(controlador._reconhecedor, "carregar_principal", carregar_principal)
+    return ordem
+
+
+def test_aviso_de_prontidao_so_sai_depois_das_tres_cargas(tmp_path, monkeypatch):
+    import asyncio
+
+    controlador = _controlador(tmp_path, monkeypatch)
+    controlador._carregado = True
+    ordem = _preparar_acordar(controlador, monkeypatch, tempo_whisper=0.15)
+
+    async def cenario():
+        controlador._loop = asyncio.get_running_loop()
+        controlador._em_espera = True
+        controlador._acordar()
+        assert controlador._calcular_estado()[0] is ev.Estado.ACORDANDO
+        await controlador._esperar_pronto()  # é o que a saudação e o "Pode falar" fazem antes de falar
+        assert sorted(ordem) == ["claude", "voz", "whisper"]
+        assert not controlador._despertando
+        assert controlador._calcular_estado()[0] is not ev.Estado.ACORDANDO
+
+    asyncio.run(cenario())
+
+
+def test_aviso_de_prontidao_nao_trava_se_o_carregamento_nao_termina(tmp_path, monkeypatch):
+    import asyncio
+
+    from assistente_local import controlador as modulo
+
+    eventos = []
+    controlador = _controlador(tmp_path, monkeypatch, emitir=eventos.append)
+    controlador._carregado = True
+    monkeypatch.setattr(modulo, "_LIMITE_ACORDAR_S", 0.1)
+    _preparar_acordar(controlador, monkeypatch, travar_claude=asyncio.Event())  # o Claude nunca abre
+
+    async def cenario():
+        controlador._loop = asyncio.get_running_loop()
+        controlador._em_espera = True
+        controlador._acordar()
+        await asyncio.wait_for(controlador._esperar_pronto(), 2)
+        assert not controlador._despertando
+
+    asyncio.run(cenario())
+    assert any(isinstance(e, ev.Aviso) and e.nivel == "erro" for e in eventos)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 
 from PySide6.QtCore import QObject, Signal
@@ -29,8 +30,14 @@ def criar_aplicacao() -> QApplication:
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(ID_APP)  # ícone próprio na barra de tarefas
         except Exception:
             pass
+    if sys.platform.startswith("linux") and os.environ.get("WAYLAND_DISPLAY"):
+        # No Wayland (GNOME) a bolinha não fica por cima nem obedece à posição:
+        # roda pelo XWayland, que respeita "sempre no topo" e move(). Dá para trocar com QT_QPA_PLATFORM.
+        os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName(NOME_APP)
+    if sys.platform.startswith("linux"):
+        app.setDesktopFileName("hercules")  # liga a janela ao atalho hercules.desktop (ícone no Wayland)
     app.setQuitOnLastWindowClosed(False)
     app.setStyleSheet(estilo_completo())
     app.setWindowIcon(icones.icone_app())
@@ -42,7 +49,8 @@ def executar(cfg: cfgmod.Config, ja_aberto: bool = False, na_bandeja: bool = Fal
     if ja_aberto:
         if not na_bandeja:
             QMessageBox.information(
-                None, NOME_APP, f"O {NOME_APP} já está aberto. Procure o ícone dele perto do relógio do Windows."
+                None, NOME_APP, f"O {NOME_APP} já está aberto. Procure o ícone dele perto do relógio"
+                + (" do Windows." if sys.platform == "win32" else " (na bandeja do sistema)."),
             )
         return 0
     sinais = _Sinais()

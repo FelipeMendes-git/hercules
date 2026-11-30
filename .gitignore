@@ -10,6 +10,7 @@ dados/
 
 # √çcone gerado por scripts/gerar_icone.py
 recursos/icone.ico
+recursos/icone.png
 
 # Empacotamento
 build/
@@ -19,3 +20,6 @@ dist/
 # Editores
 .vscode/
 .idea/
+
+# DependÍncias do servidor do Spotify
+integracoes/spotify/node_modules/

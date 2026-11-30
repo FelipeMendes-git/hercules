@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer
-from PySide6.QtGui import QActionGroup, QColor, QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QActionGroup, QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -26,6 +26,8 @@ from PySide6.QtWidgets import (
 from .. import config as cfgmod
 from .. import eventos as ev
 from ..marca import NOME_APP
+from ..plataforma import LINUX
+from ..texto_fala import uma_linha
 from . import acoes, icones
 from .conversa import (
     BlocoResposta,
@@ -234,23 +236,124 @@ class JanelaPrincipal(QMainWindow):
     def _criar_menu(self) -> QMenu:
         """Menu da bandeja e do botão direito na bolinha."""
         menu = QMenu(self)
+        self._status_menu: dict[str, QAction] = {}
+        self._sub_projeto = None
+        self._caminho_projeto_menu: str | None = None
+        if LINUX:
+            self._montar_menu_linux(menu)
+            return menu
         menu.addAction("Mostrar janela", self.mostrar)
-        self._acao_mic = menu.addAction("Microfone ligado")
-        self._acao_mic.setCheckable(True)
-        self._acao_mic.setChecked(True)
-        self._acao_mic.toggled.connect(self._botao_mic.setChecked)
+        self._acao_microfone(menu)
         menu.addAction("Nova conversa", self.controlador.nova_conversa)
         menu.addAction("Conversas salvas…", self._abrir_historico)
         menu.addAction("Configurações…", self._abrir_configuracoes)
         menu.addSeparator()
+        self._acao_topo(menu)
+        menu.addSeparator()
+        menu.addAction("Sair", self.sair)
+        return menu
+
+    def _acao_microfone(self, menu: QMenu) -> None:
+        self._acao_mic = menu.addAction("Microfone ligado")
+        self._acao_mic.setCheckable(True)
+        self._acao_mic.setChecked(True)
+        self._acao_mic.toggled.connect(self._botao_mic.setChecked)
+
+    def _acao_topo(self, menu: QMenu) -> None:
         self._acao_no_topo = menu.addAction("Sempre em primeiro plano")
         self._acao_no_topo.setCheckable(True)
         self._acao_no_topo.setChecked(self.cfg.interface.bolinha_no_topo)
         self._acao_no_topo.setToolTip("A bolinha fica por cima de todas as janelas")
         self._acao_no_topo.toggled.connect(self._definir_bolinha_no_topo)
+
+    def _montar_menu_linux(self, menu: QMenu) -> None:
+        """Menu completo da bandeja do GNOME: status ao vivo, controles e os submenus Claude e Projeto."""
+        for chave in ("estado", "voce", "resposta", "acao"):
+            acao = menu.addAction("")
+            acao.setVisible(False)
+            acao.setEnabled(chave in ("voce", "resposta"))  # as duas falas abrem a janela
+            if acao.isEnabled():
+                acao.triggered.connect(self.mostrar)
+            self._status_menu[chave] = acao
+        self._status_menu["estado"].setVisible(True)
+        menu.addSeparator()
+        self._acao_parar = menu.addAction("Parar", self.controlador.interromper)
+        self._acao_parar.setToolTip("Interrompe o Claude e a fala (Esc)")
+        self._acao_parar.setEnabled(False)
+        menu.addAction("Mostrar janela", self.mostrar)
+        self._acao_recolher = menu.addAction("Recolher para a bolinha", self.recolher)
+        menu.addSeparator()
+        self._acao_microfone(menu)
+        menu.addAction("Nova conversa", self.controlador.nova_conversa)
+        menu.addAction("Conversas salvas…", self._abrir_historico)
+        menu.addSeparator()
+        # O appindicator do GNOME lê o menu inteiro antes do clique: os submenus já saem preenchidos
+        # e são refeitos só quando algo muda (_atualizar_menu_linux). Refazer no aboutToShow (do
+        # submenu ou do menu) esvazia o submenu enquanto ele abre, e ele pisca e fecha.
+        self._sub_claude = menu.addMenu("Claude")
+        self._sub_projeto = menu.addMenu("Projeto")
+        menu.addSeparator()
+        menu.addAction("Configurações…", self._abrir_configuracoes)
+        self._acao_topo(menu)
         menu.addSeparator()
         menu.addAction("Sair", self.sair)
-        return menu
+        self._atualizar_menu_linux()
+
+    def _atualizar_menu_linux(self, caminho_atual: str | None = None) -> None:
+        """Refaz o que o menu da bandeja mostra de configuração: submenus e a linha Recolher."""
+        if getattr(self, "_sub_projeto", None) is None:
+            return
+        self._acao_recolher.setVisible(self.cfg.interface.janela_compacta)
+        self._preencher_submenu_claude()
+        self._preencher_menu_projeto(caminho_atual)
+
+    def _preencher_submenu_claude(self) -> None:
+        self._preencher_menu_claude(self._sub_claude, com_permissao=True)
+
+    def _preencher_menu_projeto(self, caminho_atual: str | None = None) -> None:
+        menu = self._sub_projeto
+        if not isinstance(caminho_atual, str):  # o sinal aboutToShow não traz argumento
+            caminho_atual = self._caminho_projeto_menu
+        if caminho_atual is None:
+            atual = self.controlador.projeto_atual
+            caminho_atual = atual.caminho if atual is not None else None
+        self._caminho_projeto_menu = caminho_atual
+        projetos = self.controlador.projetos()
+        assinatura = (caminho_atual, tuple((p.nome, p.caminho) for p in projetos))
+        if menu.property("assinatura") == assinatura and not menu.isEmpty():
+            return  # igual ao que já está aberto: não refaz
+        menu.setProperty("assinatura", assinatura)
+        menu.clear()
+        grupo = QActionGroup(menu)
+        for projeto in projetos:
+            acao = menu.addAction(projeto.nome)
+            acao.setCheckable(True)
+            acao.setChecked(caminho_atual is not None and _mesmo_caminho(projeto.caminho, caminho_atual))
+            grupo.addAction(acao)
+            acao.triggered.connect(lambda _=False, c=projeto.caminho: self.controlador.trocar_projeto(c))
+
+    def _linha_status(self, chave: str, rotulo: str, texto: str) -> None:
+        acao = self._status_menu.get(chave)
+        if acao is not None:
+            acao.setText(uma_linha(f"{rotulo}: {texto}").replace("&", "&&"))
+            acao.setVisible(bool(texto))
+
+    def _atualizar_status_menu(self, evento: object) -> None:
+        """Mantém as linhas de status do menu da bandeja (só no Linux) em dia com os eventos."""
+        if not self._status_menu:
+            return
+        if isinstance(evento, ev.FalaUsuario):
+            self._linha_status("voce", "Você", evento.texto)
+        elif isinstance(evento, ev.InicioResposta):
+            self._resposta_menu = ""
+        elif isinstance(evento, ev.TextoClaude):
+            self._resposta_menu = getattr(self, "_resposta_menu", "") + evento.texto
+            self._linha_status("resposta", NOME_APP, self._resposta_menu)
+        elif isinstance(evento, ev.FimResposta):
+            self._linha_status("resposta", NOME_APP, evento.fala or evento.texto or getattr(self, "_resposta_menu", ""))
+            self._linha_status("acao", "Claude", "")
+        elif isinstance(evento, ev.AcaoClaude):
+            self._linha_status("acao", "Claude", evento.descricao)
 
     def _definir_bolinha_no_topo(self, ligado: bool) -> None:
         """Liga ou desliga "Sempre em primeiro plano" da bolinha e guarda a escolha."""
@@ -272,6 +375,7 @@ class JanelaPrincipal(QMainWindow):
     # ------------------------------------------------------------------ eventos do controlador
     def tratar_evento(self, evento: object) -> None:
         self._compacta.tratar_evento(evento)
+        self._atualizar_status_menu(evento)
         if isinstance(evento, ev.NivelMicrofone):
             self._orbe.definir_nivel(evento.nivel)
         elif isinstance(evento, ev.EstadoMudou):
@@ -283,6 +387,7 @@ class JanelaPrincipal(QMainWindow):
             self._ao_ficar_pronto(evento)
         elif isinstance(evento, ev.ProjetoAtual):
             self._ao_mudar_projeto(evento)
+            self._atualizar_menu_linux(evento.caminho)
         elif isinstance(evento, ev.FalaUsuario):
             self._lista.adicionar(BolhaUsuario(evento.texto, evento.origem))
             self._lista.rolar_para_o_fim()
@@ -305,6 +410,7 @@ class JanelaPrincipal(QMainWindow):
             self._mostrar_info_claude(evento)
         elif isinstance(evento, ev.ConfigAlterada):
             self.cfg = evento.cfg  # as configurações abrem já com o que mudou por voz
+            self._atualizar_menu_linux()
         elif isinstance(evento, ev.FimResposta):
             self._bloco_atual().finalizar(evento)
             self._bloco = None
@@ -420,17 +526,26 @@ class JanelaPrincipal(QMainWindow):
         origem = "confirmado pelo Claude Code" if evento.confirmado else "configurado; o Claude Code confirma ao abrir"
         self._chip_modelo.setToolTip(f"Modelo e esforço do Claude ({origem}). Clique para trocar.")
 
-    def _preencher_menu_claude(self) -> None:
-        """Menu do chip de modelo e esforço: a opção atual vem marcada; escolher outra troca na hora."""
-        from .configuracoes import _ESFORCOS, _MODELOS
+    def _preencher_menu_claude(self, menu: QMenu | None = None, com_permissao: bool = False) -> None:
+        """Menu de modelo e esforço (chip e, no Linux, o submenu da bandeja, com as permissões):
+        a opção atual vem marcada; escolher outra troca na hora."""
+        from .configuracoes import _ESFORCOS, _MODELOS, _MODOS_PERMISSAO
 
-        menu = self._menu_claude
-        menu.clear()
+        menu = menu if menu is not None else self._menu_claude
         atual = self.cfg.claude
-        for titulo, campo, opcoes, valor_atual in (
+        # Refazer um submenu aberto da bandeja o fecha (o dbusmenu manda LayoutUpdated): só refaz se mudou.
+        assinatura = (atual.modelo, atual.esforco, atual.modo_permissao, com_permissao)
+        if menu.property("assinatura") == assinatura and not menu.isEmpty():
+            return
+        menu.setProperty("assinatura", assinatura)
+        menu.clear()
+        secoes = [
             ("Modelo", "modelo", _MODELOS, atual.modelo),
             ("Esforço", "esforco", _ESFORCOS, atual.esforco),
-        ):
+        ]
+        if com_permissao:
+            secoes.append(("Permissões", "modo_permissao", _MODOS_PERMISSAO, atual.modo_permissao))
+        for titulo, campo, opcoes, valor_atual in secoes:
             if not menu.isEmpty():
                 menu.addSeparator()
             cabecalho = menu.addAction(titulo)
@@ -479,10 +594,15 @@ class JanelaPrincipal(QMainWindow):
         if estado is ev.Estado.ERRO and detalhe:
             texto = f"Erro: {detalhe[:90]}"
         self._rotulo_estado.setText(texto)
+        self._linha_status("estado", "Estado", texto)
+        if estado is not ev.Estado.PENSANDO:
+            self._linha_status("acao", "Claude", "")
         self._rotulo_estado.setStyleSheet(f"color: {QColor(cor).darker(145).name()};")  # legível no vidro claro
         self._orbe.definir_estado(estado)
         self._fundo.definir_estado(estado)
         self._botao_parar.setVisible(estado in (ev.Estado.PENSANDO, ev.Estado.FALANDO, ev.Estado.APROVACAO))
+        if getattr(self, "_acao_parar", None) is not None:
+            self._acao_parar.setEnabled(estado in (ev.Estado.PENSANDO, ev.Estado.FALANDO, ev.Estado.APROVACAO))
         if self._bandeja is not None:
             self._bandeja.setIcon(icones.icone_app(cor))
             self._bandeja.setToolTip(f"{NOME_APP}: {texto}")
@@ -539,6 +659,7 @@ class JanelaPrincipal(QMainWindow):
             self.cfg = novo
             self.controlador.aplicar_config(novo)
             self._preencher_projetos()
+            self._atualizar_menu_linux()
             self._pintar_estado(self._estado, "")
             self._compacta.nome_ativacao = novo.ativacao.nome
             self._acao_no_topo.blockSignals(True)

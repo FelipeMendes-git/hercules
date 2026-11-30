@@ -87,7 +87,7 @@ flowchart LR
 
 ## 🚀 Começando
 
-**Requisitos:** Windows 10 ou 11, Python 3.12, uma conta do Claude (Pro ou Max) e, de preferência, placa de vídeo NVIDIA.
+**Requisitos:** Windows 10 ou 11 (ou Linux, veja abaixo), Python 3.12, uma conta do Claude (Pro ou Max) e, de preferência, placa de vídeo NVIDIA.
 
 ```powershell
 # 1. Instale o Claude Code e faça login com a sua conta do Claude
@@ -104,6 +104,39 @@ scripts\iniciar.bat
 ```
 
 Na primeira vez, o app baixa os modelos de voz (~340 MB) e de reconhecimento (~1,6 GB).
+
+### 🐧 No Linux
+
+Testado em Ubuntu/Debian; Fedora e Arch também têm os pacotes no instalador. Funciona em X11 e Wayland.
+
+```bash
+# 1. Claude Code
+curl -fsSL https://claude.ai/install.sh | bash
+claude auth login --claudeai
+
+# 2. Hércules (o instalador pergunta antes de usar o sudo para os pacotes do sistema)
+git clone https://github.com/FelipeMendes-git/hercules.git
+cd hercules
+bash scripts/instalar.sh
+
+# 3. Abra pelo menu de aplicativos, ou:
+bash scripts/iniciar.sh
+```
+
+O que muda em relação ao Windows:
+
+| Recurso | Linux |
+| --- | --- |
+| Microfone e alto-falante | PortAudio (`libportaudio2`), pelo PipeWire/PulseAudio |
+| Voz de reserva | eSpeak NG no lugar da voz do Windows (o Kokoro continua sendo a principal) |
+| Música e volume | `playerctl` (MPRIS: Spotify, VLC, navegadores) e `wpctl`/`pactl` |
+| Ver a tela | X11: direto (`mss`); Wayland: `gnome-screenshot`, `spectacle` ou `grim`. Só a janela ativa: só no X11 |
+| Iniciar com o sistema | `~/.config/autostart/assistenteLocal.desktop` |
+| Placa NVIDIA | o instalador põe o cuBLAS/cuDNN do pip quando acha o `nvidia-smi` |
+| Dados | pasta `dados` do projeto (modo portátil) ou `~/.local/share/assistenteLocal` |
+
+No GNOME, o ícone na bandeja precisa da extensão *AppIndicator* (já vem no Ubuntu). Sem bandeja, o app
+fica na janela e na bolinha.
 
 > 💡 **Quer ajuda para instalar?** Entregue este README para uma IA com acesso ao terminal (o próprio
 > Claude Code, por exemplo) e peça para ela instalar o Hércules para você. Ela consegue seguir os
@@ -324,6 +357,45 @@ janela e pula a saudação gravada, para não misturar duas vozes.
 Também dá para digitar na caixa de baixo. Atalhos: **Esc** interrompe, **Ctrl+M** liga e desliga o
 microfone.
 
+## Spotify: pedir música por voz
+
+Com o Spotify conectado, dá para falar "Hércules, toca Legião Urbana", "pausa", "próxima", "põe
+Djavan na fila", "abaixa o volume para 30" ou "o que está tocando?".
+
+**Como funciona.** O Claude não toca nada sozinho: ele usa um pequeno servidor MCP (Node.js) que está
+em `integracoes\spotify\server.mjs`. O servidor fala com a Web API do Spotify e aparece para o Claude
+como ferramentas `mcp__spotify__*` (buscar, tocar, pausar, retomar, próxima, anterior, fila, volume e o
+que está tocando). O áudio sai do próprio Spotify, no PC; o Hércules só manda o comando. Essas
+ferramentas são liberadas sem perguntar (são de baixo risco e você já pediu por voz).
+
+**Requisitos.** Conta **Premium** (a API de reprodução exige), Spotify aberto no PC (ou tocando algo
+uma vez, para existir um dispositivo ativo) e **Node.js** instalado.
+
+**Configurar (uma vez), pelo app:** ⚙ → **Spotify**.
+
+1. **Abrir painel do Spotify** e criar um app (**Create app**): nome e descrição livres, **Redirect URI**
+   `http://127.0.0.1:8888/callback` (clique em **Add**; o botão **Copiar Redirect URI** já põe o
+   endereço na área de transferência) e **Web API** marcada. O Spotify não aceita `localhost`, só
+   `127.0.0.1`.
+2. Copiar o **Client ID** do app e colar na aba. Não precisa do Client Secret (o login usa PKCE).
+3. **Conectar.** O app instala as dependências do servidor (`npm install`, só na primeira vez), registra
+   o servidor no Claude Code (`claude mcp add --scope user spotify`) e abre o navegador: clique em
+   **Aceitar**. Vale a partir da próxima conversa (ou depois de reiniciar o app).
+
+**Onde ficam as coisas.** O Client ID e o token de acesso ficam em `%USERPROFILE%\.hercules-spotify\`
+(`config.json` e `tokens.json`), fora do repositório; o token se renova sozinho. **Desconectar** apaga o
+token. Para revogar de vez, remova o app em spotify.com → Conta → Apps.
+
+**Pelo terminal** (equivalente à aba): `node integracoes\spotify\server.mjs login | logout | status`.
+
+**Limites e problemas comuns.**
+- *"Nenhum dispositivo ativo"*: abra o Spotify no PC e dê play em qualquer faixa uma vez.
+- *Erro 403*: conta sem Premium.
+- Um app do Spotify em "Development mode" só funciona para a conta dona dele e para quem você adicionar
+  em **User Management** no painel (até 5 pessoas).
+- A busca devolve até 5 resultados; "toca X" usa o primeiro (faixa por padrão; o Claude pode pedir
+  álbum, artista ou playlist).
+
 ## Pronúncia de termos em inglês
 
 A voz lê tudo com as regras do português, então "GitHub" sairia "jítchi úb". Antes de falar, o app
@@ -437,6 +509,7 @@ powershell -ExecutionPolicy Bypass -File scripts\instalar.ps1
 | `audio/` | microfone, detecção de voz, corte em falas, reprodução e sons |
 | `reconhecimento.py`, `voz.py`, `modelos.py`, `cuda.py` | Whisper, Kokoro/voz do Windows, downloads e CUDA |
 | `historico.py`, `estado.py`, `config.py` | conversas salvas, estado e configuração |
+| `spotify.py` e `integracoes/spotify/` | integração com o Spotify: passos da aba Spotify (instalar, registrar, conectar) e o servidor MCP em Node |
 | `inicializacao.py` | iniciar com o Windows (chave Run do usuário) |
 | `interface/` | janela (PySide6), bolinha flutuante (`janela_compacta.py`) e bolha (`orbe.py`), conversa, conversas salvas, configurações e bandeja |
 
