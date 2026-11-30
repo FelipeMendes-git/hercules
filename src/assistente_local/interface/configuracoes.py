@@ -6,7 +6,8 @@ import copy
 import logging
 import threading
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -29,8 +30,9 @@ from PySide6.QtWidgets import (
 )
 
 from .. import config as cfgmod
-from .. import inicializacao, modelos, pronuncia, voz
+from .. import inicializacao, modelos, pronuncia, spotify, voz
 from ..audio import dispositivos
+from . import acoes
 from ..marca import NOME_APP, NOME_ATIVACAO_PADRAO
 from ..plataforma import NOME_SISTEMA
 
@@ -115,6 +117,7 @@ def _numero(minimo: float, maximo: float, valor: float, passo: float = 1.0, casa
 class DialogoConfiguracoes(QDialog):
     _voz_testada = Signal(str)
     _saudacao_testada = Signal(str)
+    _spotify_atualizado = Signal(str, str)  # (estado, mensagem de erro)
 
     def __init__(self, cfg: cfgmod.Config, pai=None) -> None:
         super().__init__(pai)
@@ -130,6 +133,7 @@ class DialogoConfiguracoes(QDialog):
         abas.addTab(self._aba_desempenho(), "Desempenho")
         abas.addTab(self._aba_claude(), "Claude")
         abas.addTab(self._aba_projetos(), "Projetos")
+        abas.addTab(self._aba_spotify(), "Spotify")
         abas.addTab(self._aba_janela(), "Janela")
         botoes = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         botoes.button(QDialogButtonBox.StandardButton.Save).setText("Salvar")
@@ -142,6 +146,8 @@ class DialogoConfiguracoes(QDialog):
         coluna.addWidget(botoes)
         self._voz_testada.connect(self._fim_teste_voz)
         self._saudacao_testada.connect(self._fim_teste_saudacao)
+        self._spotify_atualizado.connect(self._mostrar_spotify)
+        self._rodar_spotify(spotify.status)
 
     # ------------------------------------------------------------------ abas
     def _aba_ativacao(self) -> QWidget:
@@ -516,6 +522,86 @@ class DialogoConfiguracoes(QDialog):
         form.addRow("", self._sem_projeto)
         coluna.addLayout(form)
         return aba
+
+    def _aba_spotify(self) -> QWidget:
+        aba = QWidget()
+        form = QFormLayout(aba)
+        self._spotify_id = QLineEdit(spotify.ler_client_id())
+        self._spotify_id.setPlaceholderText("Client ID do seu app no Spotify for Developers")
+        self._spotify_estado = QLabel("Verificando…")
+        painel = QPushButton("Abrir painel do Spotify")
+        painel.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(spotify.PAINEL_URL)))
+        uri = QPushButton("Copiar Redirect URI")
+        uri.clicked.connect(lambda: acoes.copiar(spotify.REDIRECT_URI))
+        self._botao_spotify_conectar = QPushButton("Conectar")
+        self._botao_spotify_conectar.setObjectName("primario")
+        self._botao_spotify_conectar.clicked.connect(self._conectar_spotify)
+        desconectar = QPushButton("Desconectar")
+        desconectar.clicked.connect(lambda: self._rodar_spotify(spotify.desconectar, depois=spotify.status))
+        acoes_linha = QHBoxLayout()
+        for botao in (self._botao_spotify_conectar, desconectar):
+            acoes_linha.addWidget(botao)
+        acoes_linha.addStretch()
+        passos = QHBoxLayout()
+        for botao in (painel, uri):
+            passos.addWidget(botao)
+        passos.addStretch()
+        form.addRow("Estado", self._spotify_estado)
+        form.addRow("Client ID", self._spotify_id)
+        form.addRow("", acoes_linha)
+        form.addRow("Primeira vez", passos)
+        form.addRow(
+            _dica(
+                f"Com o Spotify conectado, você pede por voz: \"{NOME_APP}, toca fulano\", \"pausa\", \"próxima\", "
+                "\"põe na fila…\". Precisa de conta Premium e do Spotify aberto no PC. Primeira vez: no painel, "
+                f"crie um app com Redirect URI {spotify.REDIRECT_URI} e a Web API marcada; cole aqui o Client ID e "
+                "clique em Conectar (o navegador abre para você aceitar). O Client ID é público; nenhuma senha é "
+                "guardada, só o token do Spotify em ~/.hercules-spotify (fora do projeto)."
+            )
+        )
+        return aba
+
+    def _rodar_spotify(self, tarefa, depois=None) -> None:
+        """Roda ``tarefa`` fora da tela e mostra o estado; ``depois`` (se houver) é quem diz o estado final."""
+
+        def trabalho() -> None:
+            try:
+                resultado = tarefa()
+                if depois is not None:
+                    resultado = depois()
+                self._spotify_atualizado.emit(resultado if isinstance(resultado, str) else "", "")
+            except Exception as falha:
+                log.exception("Falha na integração com o Spotify")
+                self._spotify_atualizado.emit("", str(falha))
+
+        threading.Thread(target=trabalho, daemon=True).start()
+
+    def _conectar_spotify(self) -> None:
+        client_id = self._spotify_id.text().strip()
+        if not client_id:
+            QMessageBox.information(self, "Spotify", "Cole primeiro o Client ID do seu app (o botão abre o painel).")
+            return
+        from ..ponte_claude import resolver_cli
+
+        spotify.gravar_client_id(client_id)
+        self._botao_spotify_conectar.setEnabled(False)
+        self._spotify_estado.setText("Conectando… aceite no navegador que abriu.")
+        cli = resolver_cli(self._cfg.claude.cli)[0]
+        self._rodar_spotify(lambda: spotify.conectar(cli), depois=spotify.status)
+
+    def _mostrar_spotify(self, estado: str, erro: str) -> None:
+        self._botao_spotify_conectar.setEnabled(True)
+        if erro:
+            self._spotify_estado.setText(f"Erro: {erro}")
+            return
+        self._spotify_estado.setText(
+            {
+                "conectado": "Conectado",
+                "desconectado": "Não conectado",
+                "sem-client-id": "Falta o Client ID",
+                "sem-node": "Node.js não encontrado (instale em nodejs.org)",
+            }.get(estado, estado or "—")
+        )
 
     def _aba_janela(self) -> QWidget:
         i = self._cfg.interface

@@ -357,6 +357,45 @@ janela e pula a saudação gravada, para não misturar duas vozes.
 Também dá para digitar na caixa de baixo. Atalhos: **Esc** interrompe, **Ctrl+M** liga e desliga o
 microfone.
 
+## Spotify: pedir música por voz
+
+Com o Spotify conectado, dá para falar "Hércules, toca Legião Urbana", "pausa", "próxima", "põe
+Djavan na fila", "abaixa o volume para 30" ou "o que está tocando?".
+
+**Como funciona.** O Claude não toca nada sozinho: ele usa um pequeno servidor MCP (Node.js) que está
+em `integracoes\spotify\server.mjs`. O servidor fala com a Web API do Spotify e aparece para o Claude
+como ferramentas `mcp__spotify__*` (buscar, tocar, pausar, retomar, próxima, anterior, fila, volume e o
+que está tocando). O áudio sai do próprio Spotify, no PC; o Hércules só manda o comando. Essas
+ferramentas são liberadas sem perguntar (são de baixo risco e você já pediu por voz).
+
+**Requisitos.** Conta **Premium** (a API de reprodução exige), Spotify aberto no PC (ou tocando algo
+uma vez, para existir um dispositivo ativo) e **Node.js** instalado.
+
+**Configurar (uma vez), pelo app:** ⚙ → **Spotify**.
+
+1. **Abrir painel do Spotify** e criar um app (**Create app**): nome e descrição livres, **Redirect URI**
+   `http://127.0.0.1:8888/callback` (clique em **Add**; o botão **Copiar Redirect URI** já põe o
+   endereço na área de transferência) e **Web API** marcada. O Spotify não aceita `localhost`, só
+   `127.0.0.1`.
+2. Copiar o **Client ID** do app e colar na aba. Não precisa do Client Secret (o login usa PKCE).
+3. **Conectar.** O app instala as dependências do servidor (`npm install`, só na primeira vez), registra
+   o servidor no Claude Code (`claude mcp add --scope user spotify`) e abre o navegador: clique em
+   **Aceitar**. Vale a partir da próxima conversa (ou depois de reiniciar o app).
+
+**Onde ficam as coisas.** O Client ID e o token de acesso ficam em `%USERPROFILE%\.hercules-spotify\`
+(`config.json` e `tokens.json`), fora do repositório; o token se renova sozinho. **Desconectar** apaga o
+token. Para revogar de vez, remova o app em spotify.com → Conta → Apps.
+
+**Pelo terminal** (equivalente à aba): `node integracoes\spotify\server.mjs login | logout | status`.
+
+**Limites e problemas comuns.**
+- *"Nenhum dispositivo ativo"*: abra o Spotify no PC e dê play em qualquer faixa uma vez.
+- *Erro 403*: conta sem Premium.
+- Um app do Spotify em "Development mode" só funciona para a conta dona dele e para quem você adicionar
+  em **User Management** no painel (até 5 pessoas).
+- A busca devolve até 5 resultados; "toca X" usa o primeiro (faixa por padrão; o Claude pode pedir
+  álbum, artista ou playlist).
+
 ## Pronúncia de termos em inglês
 
 A voz lê tudo com as regras do português, então "GitHub" sairia "jítchi úb". Antes de falar, o app
@@ -470,6 +509,7 @@ powershell -ExecutionPolicy Bypass -File scripts\instalar.ps1
 | `audio/` | microfone, detecção de voz, corte em falas, reprodução e sons |
 | `reconhecimento.py`, `voz.py`, `modelos.py`, `cuda.py` | Whisper, Kokoro/voz do Windows, downloads e CUDA |
 | `historico.py`, `estado.py`, `config.py` | conversas salvas, estado e configuração |
+| `spotify.py` e `integracoes/spotify/` | integração com o Spotify: passos da aba Spotify (instalar, registrar, conectar) e o servidor MCP em Node |
 | `inicializacao.py` | iniciar com o Windows (chave Run do usuário) |
 | `interface/` | janela (PySide6), bolinha flutuante (`janela_compacta.py`) e bolha (`orbe.py`), conversa, conversas salvas, configurações e bandeja |
 

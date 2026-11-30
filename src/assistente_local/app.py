@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 
 from . import ambiente, config, logs
@@ -56,6 +57,9 @@ def _sou_a_unica_instancia() -> bool:
 
 
 def main(argv: list[str] | None = None) -> int:
+    for nome in ("stdout", "stderr"):  # pythonw não tem console: bibliotecas que escrevem nele quebram
+        if getattr(sys, nome) is None:
+            setattr(sys, nome, open(os.devnull, "w", encoding="utf-8"))  # noqa: SIM115
     args = _argumentos(sys.argv[1:] if argv is None else argv)
     logs.configurar(logging.DEBUG if args.debug else logging.INFO, console=args.console)
     log = logging.getLogger(__name__)

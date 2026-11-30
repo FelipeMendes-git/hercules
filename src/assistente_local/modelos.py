@@ -78,6 +78,9 @@ def baixar_whisper(modelo: str, progresso: Progresso | None = None) -> Path:
         progresso(f"Baixando o reconhecimento de voz ({modelo}{tamanho}). Isso só acontece uma vez.", None)
     os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
     os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+    # Sem console (pythonw) o sys.stderr é None e a barra de progresso do huggingface_hub quebra;
+    # o app já mostra o próprio progresso na janela.
+    os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
     from huggingface_hub import snapshot_download
 
     snapshot_download(repositorio, local_dir=str(pasta_whisper(modelo)), allow_patterns=_ARQUIVOS_WHISPER)

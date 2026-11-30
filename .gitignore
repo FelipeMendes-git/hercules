@@ -20,3 +20,6 @@ dist/
 # Editores
 .vscode/
 .idea/
+
+# Dependências do servidor do Spotify
+integracoes/spotify/node_modules/

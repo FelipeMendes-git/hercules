@@ -836,6 +836,8 @@ class PonteClaude:
     async def _permissao(self, ferramenta: str, entrada: dict, contexto: ToolPermissionContext):
         if ferramenta.startswith(PREFIXO_APP):
             return PermissionResultAllow()  # ferramentas do próprio app: o usuário pediu por voz
+        if ferramenta.startswith("mcp__spotify__"):
+            return PermissionResultAllow()  # tocar, pausar, pular: baixo risco e já foi pedido por voz
         chave = chave_permissao(ferramenta, entrada)
         if chave in self._permitidos:
             return PermissionResultAllow()
