@@ -138,6 +138,29 @@ def _segundos_tocados(sessao) -> float | None:
         return None
 
 
+async def pausar_o_que_toca() -> int:
+    """Pausa todo app que está tocando agora (para uma música nova não tocar junto). Devolve quantos pausou.
+
+    Diferente de ``executar(PAUSAR)``, nunca cai na tecla de mídia: ela alterna tocar/pausar e, sem nada
+    tocando, faria o contrário do que se quer."""
+    if sys.platform != "win32":
+        return 1 if await asyncio.to_thread(_executar_linux, PAUSAR, 1) else 0
+    try:
+        from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionManager as Gerente
+        from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status
+
+        gerente = await Gerente.request_async()
+        pausados = 0
+        for sessao in gerente.get_sessions():
+            if sessao.get_playback_info().playback_status == Status.PLAYING and await sessao.try_pause_async():
+                pausados += 1
+                log.info("Música: pausei %s antes de tocar outra.", sessao.source_app_user_model_id)
+        return pausados
+    except Exception:
+        log.exception("Não consegui pausar o que estava tocando.")
+        return 0
+
+
 async def executar(acao: str, passos: int = 1) -> bool:
     """Faz o comando. True se deu certo (ou pelo menos a tecla foi mandada)."""
     if sys.platform != "win32":

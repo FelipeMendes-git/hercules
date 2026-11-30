@@ -22,6 +22,7 @@ from typing import Any
 
 from claude_agent_sdk import SdkMcpTool, tool
 
+from . import midia
 from .caminhos import pasta_dados
 
 log = logging.getLogger(__name__)
@@ -237,6 +238,8 @@ def criar_ferramentas() -> list[SdkMcpTool]:
         },
     )
     async def ferramenta_tocar(args):
+        # Cada pedido abre uma aba nova: pausa o que já toca para as duas músicas não tocarem juntas.
+        await midia.pausar_o_que_toca()
         return await _executar(
             lambda: "Tocando: " + tocar(str(args["tipo"]), str(args["id"]))
         )

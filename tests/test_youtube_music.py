@@ -34,3 +34,20 @@ def test_normalizar_aceita_formato_sem_raw_do_chrome():
     assert youtube_music.normalizar_cabecalhos(texto) == (
         ":authority: music.youtube.com\ncookie: A=1; B=2\nx-client-data: CKmd\nx-goog-authuser: 0"
     )
+
+
+def test_tocar_pausa_o_que_ja_toca_antes_de_abrir(monkeypatch):
+    import asyncio
+
+    ordem = []
+
+    async def pausar():
+        ordem.append("pausar")
+        return 1
+
+    monkeypatch.setattr(youtube_music.midia, "pausar_o_que_toca", pausar)
+    monkeypatch.setattr(youtube_music, "tocar", lambda tipo, id_: ordem.append("abrir") or "url")
+    ferramenta = next(f for f in youtube_music.criar_ferramentas() if f.name == "tocar")
+    resultado = asyncio.run(ferramenta.handler({"tipo": "musica", "id": "abc"}))
+    assert ordem == ["pausar", "abrir"]
+    assert resultado["content"][0]["text"] == "Tocando: url"
