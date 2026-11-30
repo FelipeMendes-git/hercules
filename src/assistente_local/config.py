@@ -212,6 +212,8 @@ class Projetos:
     # O app abre na "Área livre" (nenhum projeto) e só entra num projeto quando você pedir.
     # Desligado, ele abre no último projeto usado.
     comecar_sem_projeto: bool = True
+    # Projeto (nome ou caminho) em que o app sempre abre. Vale mais que as duas opções acima. Vazio = não usa.
+    projeto_inicial: str = ""
 
 
 @dataclass

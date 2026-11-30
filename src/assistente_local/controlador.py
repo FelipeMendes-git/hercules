@@ -672,6 +672,14 @@ class Controlador:
         if self._projeto_forcado is not None:
             return self._projeto_forcado
         projetos = self.projetos()
+        inicial = self.cfg.projetos.projeto_inicial.strip()
+        if inicial:
+            for projeto in projetos:
+                if _mesmo_caminho(projeto.caminho, inicial) or projeto.nome.lower() == inicial.lower():
+                    return projeto
+            if os.path.isdir(inicial):
+                return cfgmod.Projeto(Path(inicial).name, inicial)
+            log.warning("Projeto inicial não encontrado: %s. Abrindo como de costume.", inicial)
         if self.cfg.projetos.comecar_sem_projeto:
             return projetos[0]  # a Área livre: só entra num projeto quando você pedir
         salvo = self._estado_salvo.projeto_atual

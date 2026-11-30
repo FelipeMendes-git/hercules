@@ -511,6 +511,10 @@ class DialogoConfiguracoes(QDialog):
         self._sem_projeto.setChecked(p.comecar_sem_projeto)
         self._sem_projeto.setToolTip("Desligado, o app abre no último projeto usado.")
         form.addRow("", self._sem_projeto)
+        self._projeto_inicial = QLineEdit(p.projeto_inicial)
+        self._projeto_inicial.setPlaceholderText("nome ou caminho; vazio = como acima")
+        self._projeto_inicial.setToolTip("O app sempre abre neste projeto, numa conversa nova.")
+        form.addRow("Abrir sempre em", self._projeto_inicial)
         coluna.addLayout(form)
         return aba
 
@@ -632,6 +636,7 @@ class DialogoConfiguracoes(QDialog):
         c.projetos.pastas_raiz = [self._raizes.item(i).text() for i in range(self._raizes.count())]
         c.projetos.ignorar = _separar(self._ignorar.text())
         c.projetos.comecar_sem_projeto = self._sem_projeto.isChecked()
+        c.projetos.projeto_inicial = self._projeto_inicial.text().strip()
         c.interface.iniciar_minimizado = self._minimizado.isChecked()
         c.interface.fechar_para_bandeja = self._bandeja.isChecked()
         c.interface.sempre_no_topo = self._no_topo.isChecked()

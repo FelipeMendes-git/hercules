@@ -25,6 +25,20 @@ def test_abre_sem_projeto_e_so_entra_quando_pedir(tmp_path, monkeypatch):
     assert controlador._escolher_projeto_inicial().nome == "site"
 
 
+def test_projeto_inicial_vale_mais_que_o_resto(tmp_path, monkeypatch):
+    for nome in ("site", "assistenteLocal"):
+        (tmp_path / "dev" / nome).mkdir(parents=True)
+    cfg = config.Config()
+    cfg.projetos.pastas_raiz = [str(tmp_path / "dev")]
+    controlador = _controlador(tmp_path, monkeypatch, cfg, Estado(tmp_path / "estado.json"))
+    cfg.projetos.projeto_inicial = str(tmp_path / "dev" / "assistenteLocal")
+    assert controlador._escolher_projeto_inicial().nome == "assistenteLocal"
+    cfg.projetos.projeto_inicial = "site"  # pelo nome também
+    assert controlador._escolher_projeto_inicial().nome == "site"
+    cfg.projetos.projeto_inicial = str(tmp_path / "nao-existe")
+    assert controlador._escolher_projeto_inicial().nome == NOME_AREA_LIVRE
+
+
 def test_cochilando_nao_mostra_que_esta_ouvindo(tmp_path, monkeypatch):
     eventos = []
     controlador = _controlador(tmp_path, monkeypatch, emitir=eventos.append)
