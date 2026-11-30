@@ -1,8 +1,9 @@
 """Captura da tela do usuário, para o Claude ver o que está nela (ferramenta ``ver_tela``).
 
-Usa só a GDI do Windows (por ctypes) e codifica o PNG na mão com zlib e numpy: nada de
+No Windows usa só a GDI (por ctypes) e codifica o PNG na mão com zlib e numpy: nada de
 dependência nova. A imagem é reduzida para no máximo ``LADO_MAXIMO`` pixels no lado maior,
 que é o que o Claude enxerga de fato (imagens maiores ele mesmo reduz, gastando mais).
+No Linux a captura fica em ``tela_linux.py``.
 """
 
 from __future__ import annotations
@@ -264,7 +265,9 @@ def _copiar(area: Retangulo, largura: int, altura: int) -> np.ndarray:
 def capturar(alvo: str = "monitor", monitor: int = 1) -> Captura:
     """Tira um print. ``alvo``: "monitor" (o número ``monitor``, 1 é o principal), "todos" ou "janela" (a ativa)."""
     if sys.platform != "win32":
-        raise ErroCaptura("Ver a tela só funciona no Windows.")
+        from . import tela_linux
+
+        return tela_linux.capturar(alvo, monitor, tamanho_reduzido, codificar_png, Captura, ErroCaptura)
     lista = monitores()
     if not lista:
         raise ErroCaptura("Não achei nenhum monitor.")

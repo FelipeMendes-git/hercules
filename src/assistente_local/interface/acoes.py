@@ -14,16 +14,18 @@ def copiar(texto: str) -> None:
 
 
 def abrir(caminho: str) -> bool:
-    """Abre o arquivo (ou pasta) com o programa padrão do Windows."""
+    """Abre o arquivo (ou pasta) com o programa padrão do sistema."""
     return QDesktopServices.openUrl(QUrl.fromLocalFile(caminho))
 
 
 def mostrar_na_pasta(caminho: str) -> None:
-    """Abre o Explorador de Arquivos com o arquivo selecionado."""
+    """Abre o gerenciador de arquivos com o arquivo selecionado."""
     caminho = os.path.normpath(caminho)
     if os.path.isdir(caminho):
         abrir(caminho)
     elif os.name == "nt":
         subprocess.Popen(f'explorer /select,"{caminho}"')
     else:
-        abrir(os.path.dirname(caminho))
+        from .. import plataforma
+
+        plataforma.mostrar_na_pasta(caminho)

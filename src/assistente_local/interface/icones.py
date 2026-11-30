@@ -3,36 +3,22 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPen, QPixmap, QRadialGradient
 
 _TAMANHOS = (16, 20, 24, 32, 40, 48, 64, 128, 256)
 _cache: dict[str, QIcon] = {}
 
 
-def _desenhar_microfone(pintor: QPainter, area: QRectF, cor: QColor, espessura: float) -> None:
-    largura, altura = area.width(), area.height()
-    centro_x = area.center().x()
-    capsula = QRectF(centro_x - largura * 0.16, area.top() + altura * 0.06, largura * 0.32, altura * 0.50)
-    pintor.setPen(Qt.PenStyle.NoPen)
-    pintor.setBrush(cor)
-    pintor.drawRoundedRect(capsula, largura * 0.16, largura * 0.16)
-    caneta = QPen(cor, espessura)
-    caneta.setCapStyle(Qt.PenCapStyle.RoundCap)
-    pintor.setPen(caneta)
-    pintor.setBrush(Qt.BrushStyle.NoBrush)
-    arco = QRectF(centro_x - largura * 0.28, area.top() + altura * 0.20, largura * 0.56, altura * 0.50)
-    pintor.drawArc(arco, 200 * 16, 140 * 16)
-    pintor.drawLine(QPointF(centro_x, area.top() + altura * 0.72), QPointF(centro_x, area.top() + altura * 0.88))
-    pintor.drawLine(
-        QPointF(centro_x - largura * 0.15, area.top() + altura * 0.90),
-        QPointF(centro_x + largura * 0.15, area.top() + altura * 0.90),
-    )
+def icone_app(cor: str | None = None) -> QIcon:
+    """A bolha do Orbe (círculo perfeito, sem halo nem onda). A cor muda conforme o estado (na bandeja)."""
+    from ..eventos import Estado
+    from .orbe import _girar_matiz, _misturar
+    from .tema import ESTADOS
 
-
-def icone_app(cor: str = "#7aa2ff") -> QIcon:
-    """Círculo colorido com um microfone branco. A cor muda conforme o estado (na bandeja)."""
+    cor = cor or ESTADOS[Estado.FALANDO][1]
     if cor in _cache:
         return _cache[cor]
+    base = QColor(cor)
     icone = QIcon()
     for tamanho in _TAMANHOS:
         imagem = QPixmap(tamanho, tamanho)
@@ -40,11 +26,19 @@ def icone_app(cor: str = "#7aa2ff") -> QIcon:
         pintor = QPainter(imagem)
         pintor.setRenderHint(QPainter.RenderHint.Antialiasing)
         pintor.setPen(Qt.PenStyle.NoPen)
-        pintor.setBrush(QColor(cor))
-        margem = max(1.0, tamanho * 0.03)
-        pintor.drawEllipse(QRectF(margem, margem, tamanho - 2 * margem, tamanho - 2 * margem))
-        area = QRectF(tamanho * 0.22, tamanho * 0.18, tamanho * 0.56, tamanho * 0.64)
-        _desenhar_microfone(pintor, area, QColor("white"), max(1.2, tamanho * 0.075))
+        centro = QPointF(tamanho / 2, tamanho / 2)
+        raio = tamanho * 0.47
+        tinta = QLinearGradient(centro.x() - raio, centro.y() - raio, centro.x() + raio, centro.y() + raio)
+        tinta.setColorAt(0.0, QColor(_misturar(_girar_matiz(base, -35).name(), "#ffffff", 0.15)))
+        tinta.setColorAt(0.55, base)
+        tinta.setColorAt(1.0, _girar_matiz(base, 40))
+        pintor.setBrush(tinta)
+        pintor.drawEllipse(centro, raio, raio)
+        luz = QRadialGradient(QPointF(centro.x() - raio * 0.35, centro.y() - raio * 0.4), raio * 0.8)
+        luz.setColorAt(0.0, QColor(255, 255, 255, 115))
+        luz.setColorAt(1.0, QColor(255, 255, 255, 0))
+        pintor.setBrush(luz)
+        pintor.drawEllipse(centro, raio, raio)  # o reflexo cabe dentro do círculo
         pintor.end()
         icone.addPixmap(imagem)
     _cache[cor] = icone

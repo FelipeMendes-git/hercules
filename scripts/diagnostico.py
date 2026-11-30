@@ -9,6 +9,7 @@ Gera uma frase com a voz sintética, passa pelo detector de voz, pelo reconhecim
 
 from __future__ import annotations
 
+import sys
 import time
 
 import numpy as np
@@ -42,10 +43,13 @@ def main() -> int:
     audio = motor.sintetizar(frase)
     print(f"   {motor.descricao}: {len(audio) / motor.taxa:.1f} s de áudio em {time.perf_counter() - inicio:.1f} s")
 
-    etapa("Voz do Windows (reserva)")
+    etapa(f"{voz.NOME_VOZ_SISTEMA} (reserva)")
     try:
-        windows = voz.VozWindows(cfg.voz.voz_sapi)
-        amostra = windows.sintetizar("Teste da voz do Windows.")
+        if sys.platform == "win32":
+            windows = voz.VozWindows(cfg.voz.voz_sapi)
+        else:
+            windows = voz.VozEspeak(voz.RESERVA_LINUX.get(cfg.voz.voz, "pt-br"))
+        amostra = windows.sintetizar("Teste da voz de reserva.")
         print(f"   ok: {len(amostra) / windows.taxa:.1f} s a {windows.taxa} Hz")
     except Exception as erro:
         print("   falhou:", erro)
