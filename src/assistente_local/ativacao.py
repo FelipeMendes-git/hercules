@@ -13,7 +13,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from difflib import SequenceMatcher
-from typing import Any, Iterable, Sequence
+from typing import Any, Callable, Iterable, Sequence
 
 
 def normalizar(texto: str) -> str:
@@ -182,17 +182,30 @@ def eh_cancelamento(texto: str) -> bool:
 _PALAVRAS_VAZIAS = frozenset({"o", "a", "os", "as", "do", "da", "dos", "das", "de", "chamado", "chamada", "que", "se", "chama"})
 
 
-def achar_projeto(nome: str, projetos: Sequence[Any], minimo: float = 0.72) -> Any | None:
-    """Projeto cujo nome (ou apelido) mais se parece com o que foi falado."""
+def achar_projeto(
+    nome: str,
+    projetos: Sequence[Any],
+    minimo: float = 0.72,
+    aprendidas: Callable[[Any], Sequence[str]] | None = None,
+) -> Any | None:
+    """Projeto cujo nome (ou apelido, ou grafia aprendida) mais se parece com o que foi falado.
+
+    Compara as letras e também o som ("Creus" e "Kreux" são o mesmo nome falado).
+    """
+    from .foneticas import similaridade_fonetica
+
     tokens = [t for t in normalizar(nome).split() if t not in _PALAVRAS_VAZIAS]
     if not tokens:
         return None
     alvo, alvo_junto = " ".join(tokens), "".join(tokens)
     melhor, melhor_nota = None, 0.0
     for projeto in projetos:
-        for rotulo in (projeto.nome, *getattr(projeto, "apelidos", ())):
+        rotulos = (projeto.nome, *getattr(projeto, "apelidos", ()), *(aprendidas(projeto) if aprendidas else ()))
+        for rotulo in rotulos:
             normal = normalizar(rotulo)
             nota = max(similaridade(alvo, normal), similaridade(alvo_junto, normal.replace(" ", "")))
+            if len(alvo_junto) >= 3:
+                nota = max(nota, similaridade_fonetica(alvo, rotulo))
             if nota > melhor_nota:
                 melhor, melhor_nota = projeto, nota
     return melhor if melhor_nota >= minimo else None

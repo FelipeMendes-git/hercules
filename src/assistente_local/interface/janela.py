@@ -40,6 +40,7 @@ from .componentes import Botao, BotaoIcone, BotaoRedondo, CampoTexto, Chip, Pain
 from .conversa import (
     BlocoResposta,
     BolhaUsuario,
+    CaixaDeAprovacoes,
     CartaoAprovacao,
     CartaoCarregando,
     CartaoInfo,
@@ -66,6 +67,10 @@ class JanelaPrincipal(QMainWindow):
         self.controlador = controlador
         self._bloco: BlocoResposta | None = None
         self._cartoes: dict[str, CartaoAprovacao] = {}
+        self._linha_foco = ""  # chave da linha (projeto) cuja conversa está na tela
+        self._acoes_marcar: list[QAction] = []  # "Marcar este momento" dos menus (só aparece com o diagnóstico ligado)
+        self._abertos: dict[str, ev.PedidoAprovacao] = {}  # permissões esperando resposta, de todos os projetos
+        self._aprovacao_da_vez = ""
         self._cartao_login: CartaoLogin | None = None
         self._estado = ev.Estado.CARREGANDO
         self._detalhe_estado = ""
@@ -81,6 +86,7 @@ class JanelaPrincipal(QMainWindow):
             self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
         self._montar()
         self._menu = self._criar_menu()
+        self._atualizar_diagnostico()
         self._bandeja = self._criar_bandeja()
         self._compacta = JanelaCompacta(
             self._menu,
@@ -114,6 +120,8 @@ class JanelaPrincipal(QMainWindow):
         self._lateral.escolhida.connect(self._abrir_conversa)
         self._lateral.novo_projeto.connect(self._novo_projeto)
         self._lateral.pedido_no_projeto.connect(self._ao_pedir_no_projeto)
+        self._lateral.pedido_na_linha.connect(self._ao_pedir_na_linha)
+        self._lateral.memoria_externa_ligada = self.cfg.memoria_externa.ligada
         self._combo = self._lateral.projeto
         self._botao_nova = self._lateral.botao_nova
         coluna = QVBoxLayout()
@@ -158,6 +166,8 @@ class JanelaPrincipal(QMainWindow):
         meio = QVBoxLayout()
         meio.setContentsMargins(0, 8, 0, 0)
         meio.setSpacing(8)
+        self._caixa_aprovacoes = CaixaDeAprovacoes(self.controlador.responder_aprovacao)
+        meio.addWidget(self._caixa_aprovacoes)  # permissões de outros projetos, em cima da conversa
         meio.addWidget(self._lista, 1)
         self._espera = PainelEspera(
             self.controlador.enviar_rascunho, self.controlador.descartar_rascunho, self.controlador.tirar_da_fila
@@ -236,6 +246,7 @@ class JanelaPrincipal(QMainWindow):
         self._botao_enviar.clicked.connect(self._enviar)
         self._botao_parar.clicked.connect(self.controlador.interromper)
         QShortcut(QKeySequence("Esc"), self, activated=self.controlador.interromper)
+        QShortcut(QKeySequence("Ctrl+Shift+M"), self, activated=lambda: self.controlador.marcar_momento())
         QShortcut(QKeySequence("Ctrl+M"), self, activated=self._botao_mic.toggle)
         tema.notificador().mudou.connect(lambda: self._pintar_estado(self._estado, self._detalhe_estado))
 
@@ -259,6 +270,7 @@ class JanelaPrincipal(QMainWindow):
         self._acao_microfone(menu)
         menu.addAction("Nova conversa", self.controlador.nova_conversa)
         menu.addAction("Conversas salvas…", self._abrir_historico)
+        self._acao_marcar(menu)
         menu.addAction("Configurações…", self._abrir_configuracoes)
         menu.addSeparator()
         self._acao_topo(menu)
@@ -278,6 +290,19 @@ class JanelaPrincipal(QMainWindow):
         self._acao_no_topo.setChecked(self.cfg.interface.bolinha_no_topo)
         self._acao_no_topo.setToolTip("A bolinha fica por cima de todas as janelas")
         self._acao_no_topo.toggled.connect(self._definir_bolinha_no_topo)
+
+    def _acao_marcar(self, menu: QMenu) -> None:
+        acao = menu.addAction("Marcar este momento (diagnóstico)", lambda: self.controlador.marcar_momento())
+        acao.setToolTip("Guarda no diagnóstico o instante em que algo ficou ruim (ou bom). Atalho: Ctrl+Shift+M")
+        acao.setVisible(self.cfg.diagnostico.ligado)
+        self._acoes_marcar.append(acao)
+
+    def _atualizar_diagnostico(self) -> None:
+        """Mostra que o modo diagnóstico está ligado (título da janela e menus) e libera o atalho de marcar."""
+        ligado = self.cfg.diagnostico.ligado
+        self.setWindowTitle(f"{NOME_APP} · diagnóstico ligado" if ligado else NOME_APP)
+        for acao in self._acoes_marcar:
+            acao.setVisible(ligado)
 
     def _montar_menu_linux(self, menu: QMenu) -> None:
         """Menu completo da bandeja do GNOME: status ao vivo, controles e os submenus Claude e Projeto."""
@@ -299,6 +324,7 @@ class JanelaPrincipal(QMainWindow):
         self._acao_microfone(menu)
         menu.addAction("Nova conversa", self.controlador.nova_conversa)
         menu.addAction("Conversas salvas…", self._abrir_historico)
+        self._acao_marcar(menu)
         menu.addSeparator()
         # O appindicator do GNOME lê o menu inteiro antes do clique: os submenus já saem preenchidos
         # e são refeitos só quando algo muda (_atualizar_menu_linux). Refazer no aboutToShow (do
@@ -389,6 +415,20 @@ class JanelaPrincipal(QMainWindow):
     def tratar_evento(self, evento: object) -> None:
         if isinstance(evento, (ev.ConversaCarregada, ev.ConversaNova, ev.ConversasMudaram, ev.FalaUsuario, ev.FimResposta)):
             self._lateral.atualizar_depois()
+        if isinstance(evento, ev.LinhaMudou):
+            self._lateral.definir_linha(evento)
+            return
+        if isinstance(evento, ev.LinhaFechada):
+            self._lateral.tirar_linha(evento.chave)
+            return
+        if isinstance(evento, ev.LinhaRenovada):
+            if evento.chave == self._linha_foco:
+                self._lista.adicionar(LinhaAviso("Contexto renovado: a conversa continua, mais leve"))
+                self._lista.rolar_para_o_fim()
+            return
+        if not self._eh_do_foco(evento):
+            self._tratar_evento_de_fundo(evento)
+            return
         self._compacta.tratar_evento(evento)
         self._atualizar_status_menu(evento)
         if isinstance(evento, ev.NivelMicrofone):
@@ -426,21 +466,29 @@ class JanelaPrincipal(QMainWindow):
             self._mostrar_info_claude(evento)
         elif isinstance(evento, ev.ConfigAlterada):
             self.cfg = evento.cfg  # as configurações abrem já com o que mudou por voz
+            self._preencher_projetos()  # o Claude pode ter cadastrado um projeto ou uma pasta de projetos
             self._atualizar_menu_linux()
         elif isinstance(evento, ev.FimResposta):
             self._bloco_atual().finalizar(evento)
             self._bloco = None
         elif isinstance(evento, ev.PedidoAprovacao):
+            self._abertos[evento.id] = evento
             cartao = CartaoAprovacao(evento, self.controlador.responder_aprovacao)
             self._cartoes[evento.id] = cartao
             self._lista.adicionar(cartao)
             self._lista.rolar_para_o_fim()
+            self._atualizar_caixa()
             if not self.isVisible() and self._bandeja is not None:
                 self._bandeja.showMessage(NOME_APP, evento.pergunta, QSystemTrayIcon.MessageIcon.Warning, 8000)
+        elif isinstance(evento, ev.AprovacaoDaVez):
+            self._aprovacao_da_vez = evento.id
+            self._atualizar_caixa()
         elif isinstance(evento, ev.AprovacaoResolvida):
+            self._abertos.pop(evento.id, None)
             cartao = self._cartoes.pop(evento.id, None)
             if cartao is not None:
                 cartao.resolver(evento.aprovado, evento.por)
+            self._atualizar_caixa()
         elif isinstance(evento, ev.ConversaCarregada):
             self._carregar_conversa(evento)
         elif isinstance(evento, ev.ConversaNova):
@@ -461,8 +509,51 @@ class JanelaPrincipal(QMainWindow):
         elif isinstance(evento, ev.Aviso):
             self._lista.adicionar(LinhaAviso(evento.mensagem, evento.nivel == "erro"))
 
+    def _eh_do_foco(self, evento: object) -> bool:
+        """O evento é da conversa que está na tela? (Eventos sem linha são sempre da conversa em foco.)"""
+        if isinstance(evento, ev.ConversaCarregada):
+            return True  # é ela que define qual conversa passa a estar na tela
+        linha = getattr(evento, "linha", "")
+        return not linha or not self._linha_foco or linha == self._linha_foco
+
+    def _tratar_evento_de_fundo(self, evento: object) -> None:
+        """O que uma linha em segundo plano mostra: só o essencial. O resto já foi para o histórico dela."""
+        if isinstance(evento, ev.PedidoAprovacao):
+            nome = evento.projeto or "Outro projeto"
+            self._abertos[evento.id] = evento
+            self._atualizar_caixa()  # os botões ficam na caixa em cima da conversa, sem sujar a conversa da tela
+            if not self.isVisible() and self._bandeja is not None:
+                self._bandeja.showMessage(
+                    NOME_APP, f"{nome}: {evento.pergunta}", QSystemTrayIcon.MessageIcon.Warning, 8000
+                )
+        elif isinstance(evento, ev.AprovacaoResolvida):
+            self._abertos.pop(evento.id, None)
+            self._atualizar_caixa()
+        elif isinstance(evento, ev.AprovacaoDaVez):
+            self._aprovacao_da_vez = evento.id
+            self._atualizar_caixa()
+        elif isinstance(evento, ev.FimResposta) and evento.projeto == "Música" and (evento.fala or evento.texto):
+            # a resposta da conversa de música aparece na conversa que está na tela (é o que você acabou de pedir)
+            self._lista.adicionar(LinhaAviso(f"🎵 {evento.fala or evento.texto}", bool(evento.erro)))
+            self._lista.rolar_para_o_fim()
+        elif isinstance(evento, ev.FimResposta) and not evento.erro and (evento.fala or evento.texto):
+            self._compacta.tratar_evento(evento)
+            if not self.isVisible() and self._bandeja is not None and evento.projeto:
+                self._bandeja.showMessage(
+                    NOME_APP,
+                    f"{evento.projeto}: {evento.fala or evento.texto}"[:200],
+                    QSystemTrayIcon.MessageIcon.Information,
+                    6000,
+                )
+
+    def _atualizar_caixa(self) -> None:
+        """A caixa mostra as permissões dos outros projetos; as do projeto em foco ficam como cartões na conversa."""
+        de_fora = [p for p in self._abertos.values() if p.linha and p.linha != self._linha_foco]
+        self._caixa_aprovacoes.definir(de_fora, self._aprovacao_da_vez)
+
     def _carregar_conversa(self, evento: ev.ConversaCarregada) -> None:
         """Redesenha a lista com a conversa salva do projeto (ou vazia, numa conversa nova)."""
+        self._linha_foco = evento.linha or self._linha_foco
         self._lista.limpar()
         self._carregando = None
         self._bloco = None
@@ -474,6 +565,12 @@ class JanelaPrincipal(QMainWindow):
             self._lista.adicionar(LinhaAviso("Conversa salva · continua daqui"))
         if login_pendente:
             self._mostrar_login()
+        for pedido in self._abertos.values():  # permissões que já esperavam por esta conversa voltam como cartões
+            if not pedido.linha or pedido.linha == self._linha_foco:
+                cartao = CartaoAprovacao(pedido, self.controlador.responder_aprovacao)
+                self._cartoes[pedido.id] = cartao
+                self._lista.adicionar(cartao)
+        self._atualizar_caixa()
         self._lista.rolar_para_o_fim()
 
     def _mostrar_login(self) -> None:
@@ -635,6 +732,7 @@ class JanelaPrincipal(QMainWindow):
         self.controlador.mudar_claude(**{campo: valor})
 
     def _ao_mudar_projeto(self, evento: ev.ProjetoAtual) -> None:
+        self._linha_foco = chave_do_caminho(evento.caminho)
         indice = -1
         for i in range(self._combo.count()):
             dado = self._combo.itemData(i)
@@ -725,6 +823,21 @@ class JanelaPrincipal(QMainWindow):
         if novo.projetos != self.cfg.projetos:
             self._aplicar_projetos(novo)
         self.controlador.trocar_projeto(caminho)
+
+    def _ao_pedir_na_linha(self, acao: str, chave: str) -> None:
+        """Menu da barra lateral sobre a linha de trabalho de um projeto."""
+        if acao == "focar":
+            self.controlador.trocar_projeto(chave)
+        elif acao == "parar":
+            self.controlador.interromper_linha(chave)
+        elif acao == "descansar":
+            self.controlador.descansar_linha(chave)
+        elif acao == "ouvir":
+            self.controlador.ouvir_resposta(chave)
+        elif acao == "renovar":
+            self.controlador.renovar_linha(chave)
+        elif acao == "registrar":
+            self.controlador.registrar_linha(chave)
 
     def _ao_pedir_no_projeto(self, acao: str, nome: str, caminho: str) -> None:
         if acao == "arquivar":
@@ -819,12 +932,16 @@ class JanelaPrincipal(QMainWindow):
         from .configuracoes import DialogoConfiguracoes
 
         self.mostrar()
-        dialogo = DialogoConfiguracoes(self.cfg, self)
+        dialogo = DialogoConfiguracoes(self.cfg, self, self.controlador.grafias_aprendidas())
         if dialogo.exec():
             novo = dialogo.resultado()
+            for caminho, grafia in dialogo.grafias_a_esquecer:
+                self.controlador.esquecer_grafia(caminho, grafia)
             cfgmod.salvar(novo)
             no_topo_mudou = novo.interface.sempre_no_topo != self.cfg.interface.sempre_no_topo
             self.cfg = novo
+            self._atualizar_diagnostico()
+            self._lateral.memoria_externa_ligada = novo.memoria_externa.ligada
             self.controlador.aplicar_config(novo)
             self._preencher_projetos()
             self._atualizar_menu_linux()

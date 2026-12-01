@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import os
+import re
+import sys
 import tomllib
 import typing
 from dataclasses import asdict, dataclass, field, fields, is_dataclass
@@ -206,6 +208,9 @@ class Projeto:
 @dataclass
 class Projetos:
     # Cada subpasta destas pastas vira um projeto que dá para escolher por voz.
+    # Vale para Windows e Linux: cada entrada é um caminho de UM sistema ("C:\\projetos", "/home/ana/projetos") ou algo
+    # que serve nos dois ("~/projetos", "$HOME/dev"). Cada sistema usa só o que é dele e preserva o resto ao salvar,
+    # então o mesmo config.toml pode ser compartilhado entre o Windows e o Linux.
     pastas_raiz: list[str] = field(default_factory=list)
     ignorar: list[str] = field(default_factory=list)
     lista: list[Projeto] = field(default_factory=list)
@@ -217,6 +222,62 @@ class Projetos:
     comecar_sem_projeto: bool = True
     # Projeto (nome ou caminho) em que o app sempre abre. Vale mais que as duas opções acima. Vazio = não usa.
     projeto_inicial: str = ""
+
+
+@dataclass
+class Linhas:
+    """Várias conversas ao mesmo tempo: uma "linha" de trabalho (sessão do Claude Code) por projeto."""
+
+    # Quantas sessões do Claude Code ficam abertas ao mesmo tempo (cada uma é um processo). 1 = como antes:
+    # ao abrir outro projeto, o anterior descansa.
+    max_paralelas: int = 3
+    # Abaixo desta memória livre (em GiB), o app não abre outra sessão: descansa a mais antiga.
+    memoria_minima_gib: float = 1.5
+    # Uma linha parada há tanto tempo fecha o processo (a conversa continua e volta quando você a chamar).
+    descansar_inativa_min: float = 10.0
+    # Roteamento (Fase 2)
+    rotear_por_assunto: bool = True
+    perguntar_quando_duvida: bool = True
+    sem_pista: str = "foco"  # para onde vai o pedido sem pista de projeto: "foco" (última linha usada) | "geral"
+    similaridade_nome_minima: float = 0.72
+    aprender_grafias: bool = True
+    # Fala (Fase 3)
+    fundo_ao_terminar: str = "falar"  # linha em segundo plano terminou: "falar" | "avisar" | "silencio"
+    falar_nome_do_projeto: bool = True
+    resumir_a_partir_de: int = 3
+    # Aprovações (Fase 4)
+    aprovacao_fila_max_min: float = 10.0
+    # Música: pedidos para tocar algo vão para uma conversa própria e leve, que não espera o projeto em que você está
+    linha_de_musica: bool = True
+    modelo_musica: str = "claude-haiku-5-5"  # vazio = o mesmo do app
+    # Contexto (Fase 5)
+    renovar_acima_pct: float = 55.0
+    renovar_inativa_min: float = 60.0
+    renovar_min_tokens: int = 40000
+    modelo_linha_geral: str = ""
+    subagentes_para_leitura: bool = True
+
+
+@dataclass
+class MemoriaExterna:
+    """Opcional: o agente da linha chama uma skill sua (ex.: segundo-cerebro) para registrar o contexto."""
+
+    ligada: bool = False
+    skill: str = ""
+    quando: list[str] = field(default_factory=lambda: ["renovar", "fechar_app"])  # + "linha_inativa"
+    pasta_extra: str = ""
+    instrucao: str = ""
+    espera_max_s: float = 120.0
+
+
+@dataclass
+class Diagnostico:
+    """Modo diagnóstico: grava o que acontece (e quanto demora) para achar gargalos. Desligado por padrão."""
+
+    ligado: bool = False
+    # Gravar também o começo do que foi falado e pedido. Desligado, só entram tamanhos e tempos.
+    gravar_textos: bool = False
+    intervalo_amostra_s: float = 10.0  # de quanto em quanto tempo mede memória, processos e travadas do app
 
 
 @dataclass
@@ -245,6 +306,9 @@ class Config:
     voz: Voz = field(default_factory=Voz)
     claude: Claude = field(default_factory=Claude)
     projetos: Projetos = field(default_factory=Projetos)
+    linhas: Linhas = field(default_factory=Linhas)
+    memoria_externa: MemoriaExterna = field(default_factory=MemoriaExterna)
+    diagnostico: Diagnostico = field(default_factory=Diagnostico)
     interface: Interface = field(default_factory=Interface)
 
 
@@ -285,8 +349,57 @@ def _de_dict(cls, dados: dict):
     return obj
 
 
+# ---------------------------------------------------------------------- caminhos que valem nos dois sistemas
+def sistema_atual() -> str:
+    return "windows" if sys.platform == "win32" else "mac" if sys.platform == "darwin" else "linux"
+
+
+def caminho_e_deste_sistema(caminho: str) -> bool:
+    """O caminho é de um sistema só ("C:\\x", "/home/x") e é o deste? Caminhos com "~" ou variáveis valem nos dois."""
+    c = (caminho or "").strip()
+    if not c:
+        return False
+    estilo_windows = bool(re.match(r"^[A-Za-z]:[\\/]", c)) or c.startswith("\\\\")
+    if estilo_windows:
+        return sistema_atual() == "windows"
+    if c.startswith("/"):
+        return sistema_atual() != "windows"
+    return True  # "~", "$HOME", "%USERPROFILE%" ou relativo: cada sistema expande do seu jeito
+
+
+def expandir_caminho(caminho: str) -> str:
+    """"~/projetos" e "$HOME/dev" viram o caminho deste sistema."""
+    expandido = os.path.expandvars(os.path.expanduser((caminho or "").strip()))
+    return os.path.normpath(expandido) if expandido else expandido  # as barras do sistema ("~/a/b" no Windows vira "C:\\...\\a\\b")
+
+
+def escrever_portavel(caminho: str) -> str:
+    """Como guardar uma pasta no config: dentro da pasta do usuário vira "~/..." (serve no Windows e no Linux)."""
+    absoluto = os.path.normpath(expandir_caminho(caminho))
+    casa = os.path.normpath(os.path.expanduser("~"))
+    try:
+        relativo = os.path.relpath(absoluto, casa)
+    except ValueError:  # outro disco do Windows
+        return absoluto
+    if relativo == "." or relativo.startswith(".."):
+        return absoluto
+    return "~/" + relativo.replace("\\", "/")
+
+
+def do_sistema(caminhos_: list[str]) -> list[str]:
+    """Das entradas guardadas, as que valem neste sistema (sem expandir: o que aparece na tela é o que foi escrito)."""
+    return [c for c in caminhos_ if caminho_e_deste_sistema(c)]
+
+
+def mesclar_do_sistema(antigas: list[str], novas_deste_sistema: list[str]) -> list[str]:
+    """Salva as entradas deste sistema sem perder as do outro (o config.toml pode ser dos dois)."""
+    do_outro = [c for c in antigas if not caminho_e_deste_sistema(c)]
+    return list(dict.fromkeys([*novas_deste_sistema, *do_outro]))
+
+
 _RAIZES_COMUNS = (
     "C:\\dev",
+    "C:\\projetos",
     "~/dev",
     "~/projetos",
     "~/projects",
@@ -300,9 +413,11 @@ def padrao_primeira_vez() -> Config:
     cfg = Config()
     raizes: list[str] = []
     for raiz in _RAIZES_COMUNS:
-        pasta = Path(raiz).expanduser()
-        if pasta.is_dir() and str(pasta) not in raizes:
-            raizes.append(str(pasta))
+        if not caminho_e_deste_sistema(raiz):
+            continue
+        pasta = Path(expandir_caminho(raiz))
+        if pasta.is_dir() and raiz not in raizes:
+            raizes.append(raiz)  # como foi escrito ("~/projetos"): serve também se o config for levado para outro sistema
     cfg.projetos.pastas_raiz = raizes
     return cfg
 
@@ -456,13 +571,14 @@ def projetos_disponiveis(cfg: Config) -> list[Projeto]:
     """Projetos da lista da configuração mais as subpastas das pastas raiz."""
     vistos: dict[str, Projeto] = {}
     for proj in cfg.projetos.lista:
-        if proj.caminho:
-            nome = proj.nome or Path(proj.caminho).name
-            vistos[_chave(proj.caminho)] = Projeto(nome, proj.caminho, list(proj.apelidos))
+        if proj.caminho and caminho_e_deste_sistema(proj.caminho):  # os projetos do outro sistema ficam guardados, sem uso
+            caminho = expandir_caminho(proj.caminho)
+            nome = proj.nome or Path(caminho).name
+            vistos[_chave(caminho)] = Projeto(nome, caminho, list(proj.apelidos))
     ignorar = {nome.lower() for nome in cfg.projetos.ignorar}
-    for raiz in cfg.projetos.pastas_raiz:
+    for raiz in do_sistema(cfg.projetos.pastas_raiz):
         try:
-            entradas = sorted(Path(raiz).expanduser().iterdir())
+            entradas = sorted(Path(expandir_caminho(raiz)).iterdir())
         except OSError:
             continue
         for pasta in entradas:
@@ -474,6 +590,6 @@ def projetos_disponiveis(cfg: Config) -> list[Projeto]:
             except OSError:
                 continue
             vistos.setdefault(_chave(str(pasta)), Projeto(pasta.name, str(pasta)))
-    for caminho in cfg.projetos.removidos:
-        vistos.pop(_chave(caminho), None)
+    for caminho in do_sistema(cfg.projetos.removidos):
+        vistos.pop(_chave(expandir_caminho(caminho)), None)
     return sorted(vistos.values(), key=lambda p: p.nome.lower())

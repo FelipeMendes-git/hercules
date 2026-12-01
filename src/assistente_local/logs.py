@@ -11,6 +11,13 @@ from . import caminhos
 _RUIDOSOS = ("httpx", "httpcore", "huggingface_hub", "urllib3", "faster_whisper", "phonemizer", "asyncio")
 
 
+def definir_detalhado(ligado: bool) -> None:
+    """Liga ou desliga o log detalhado (DEBUG) com o app rodando (usado pelo modo diagnóstico)."""
+    logging.getLogger().setLevel(logging.DEBUG if ligado else logging.INFO)
+    for nome in _RUIDOSOS:
+        logging.getLogger(nome).setLevel(logging.WARNING)
+
+
 def configurar(nivel: int = logging.INFO, console: bool = False) -> None:
     raiz = logging.getLogger()
     raiz.setLevel(nivel)

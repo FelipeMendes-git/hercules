@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .. import eventos as ev
 from ..historico import Historico, ResumoConversa
 from . import acoes
 from .componentes import Botao, CampoTexto, Seletor
@@ -68,12 +69,51 @@ def pode_continuar(resumo: ResumoConversa) -> bool:
     return bool(resumo.sessao and resumo.caminho_projeto and os.path.isdir(resumo.caminho_projeto))
 
 
+# Como cada estado de uma linha aparece ao lado do nome do projeto: (símbolo, cor, texto da dica).
+_ESTADOS_DA_LINHA = {
+    "ociosa": ("●", "#3fb27f", "Pronto, esperando você"),
+    "pensando": ("◉", "#e0a030", "Trabalhando agora"),
+    "aprovacao": ("▲", "#e0602f", "Esperando a sua resposta"),
+    "renovando": ("◌", "#8a8f98", "Renovando o contexto"),
+    "aguardando_vaga": ("◌", "#8a8f98", "Esperando uma vaga: todas as linhas estão ocupadas"),
+    "descansando": ("○", "#8a8f98", "Em repouso (o Claude Code fechou para liberar memória)"),
+}
+
+
+def indicador_da_linha(linha: ev.LinhaMudou | None) -> tuple[str, str, str]:
+    """(texto, cor, dica) do indicador de um projeto. Sem linha, nada aparece."""
+    if linha is None:
+        return "", "", ""
+    simbolo, cor, dica = _ESTADOS_DA_LINHA.get(linha.estado, ("●", "#8a8f98", ""))
+    texto = simbolo
+    if linha.fila:
+        texto += f" {linha.fila}"
+        dica += f" · {linha.fila} na fila"
+    if linha.resposta_nova:
+        texto += " ✉"
+        dica += " · resposta nova"
+    if linha.contexto_pct is not None:
+        dica += f" · contexto {linha.contexto_pct:.0f}% usado"
+        if linha.tokens:
+            dica += f" ({linha.tokens:,} tokens)".replace(",", ".")
+        if linha.contexto_pct >= 40:
+            texto += f" {linha.contexto_pct:.0f}%"  # só aparece quando a conversa já está grande
+            if linha.contexto_pct >= 75:
+                cor = "#e0602f"
+            elif linha.contexto_pct >= 55:
+                cor = "#e0a030"
+    if linha.custo_usd:
+        dica += f" · US$ {linha.custo_usd:.2f}"
+    return texto, cor, dica
+
+
 class BarraLateral(QFrame):
     """``escolhida`` sai com o resumo da conversa clicada; ``novo_projeto``, quando pedem para escolher uma pasta."""
 
     escolhida = Signal(object)
     novo_projeto = Signal()
     pedido_no_projeto = Signal(str, str, str)  # ação ("arquivar", "restaurar" ou "remover"), nome e pasta
+    pedido_na_linha = Signal(str, str)  # ação ("focar", "parar", "descansar") e a chave da linha (pasta do projeto)
 
     def __init__(self, historico: Historico, area_livre: str = "", parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -87,6 +127,8 @@ class BarraLateral(QFrame):
         self._arquivados: dict[str, str] = {}  # chave → pasta
         self._removidos: set[str] = set()
         self._ver_arquivados = False
+        self.memoria_externa_ligada = False  # mostra "Registrar na memória externa agora" no menu do projeto
+        self._linhas: dict[str, ev.LinhaMudou] = {}  # estado ao vivo de cada projeto que tem uma linha de trabalho
 
         self.projeto = Seletor()
         self.projeto.setToolTip("Projeto: a pasta em que o Claude trabalha")
@@ -135,6 +177,16 @@ class BarraLateral(QFrame):
     def atualizar(self) -> None:
         self._resumos = {str(r.arquivo): r for r in self._historico.listar()}
         self._preencher()
+
+    def definir_linha(self, linha: ev.LinhaMudou) -> None:
+        """O estado ao vivo de um projeto mudou (pensando, fila, resposta nova...)."""
+        if self._linhas.get(linha.chave) != linha:
+            self._linhas[linha.chave] = linha
+            self.atualizar_depois()
+
+    def tirar_linha(self, chave: str) -> None:
+        if self._linhas.pop(chave, None) is not None:
+            self.atualizar_depois()
 
     def _preencher(self) -> None:
         busca = self._busca.text().strip().casefold()
@@ -198,6 +250,14 @@ class BarraLateral(QFrame):
             )
         )
         linha.addWidget(titulo, 1)
+        texto_estado, cor_estado, dica_estado = indicador_da_linha(self._linhas.get(chave))
+        if texto_estado:
+            indicador = QLabel(texto_estado)
+            indicador.setObjectName("indicadorLinha")
+            indicador.setStyleSheet(f"color: {cor_estado}; font-weight: 600;")
+            indicador.setToolTip(dica_estado)
+            indicador.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            linha.addWidget(indicador)
         linha.addWidget(opcoes)
         cabecalho.setSizeHint(QSize(0, 42))  # conta o respiro que o estilo põe em cada item
         self.lista.setItemWidget(cabecalho, quadro)
@@ -240,6 +300,27 @@ class BarraLateral(QFrame):
             else:
                 menu.addAction("Arquivar", lambda: self.pedido_no_projeto.emit("arquivar", nome, caminho))
             menu.addAction("Remover do app…", lambda: self.pedido_no_projeto.emit("remover", nome, caminho))
+        linha = self._linhas.get(chave)
+        if linha is not None:
+            menu.addSeparator()
+            focar = menu.addAction("Falar com este projeto", lambda: self.pedido_na_linha.emit("focar", chave))
+            focar.setEnabled(not linha.foco)
+            ouvir = menu.addAction("Ouvir a última resposta", lambda: self.pedido_na_linha.emit("ouvir", chave))
+            ouvir.setEnabled(linha.resposta_nova)
+            parar = menu.addAction("Parar este projeto", lambda: self.pedido_na_linha.emit("parar", chave))
+            parar.setEnabled(linha.estado in ("pensando", "aprovacao", "aguardando_vaga"))
+            descansar = menu.addAction(
+                "Liberar memória (fechar o Claude Code dele)", lambda: self.pedido_na_linha.emit("descansar", chave)
+            )
+            descansar.setEnabled(linha.estado == "ociosa")
+            renovar = menu.addAction("Renovar o contexto agora", lambda: self.pedido_na_linha.emit("renovar", chave))
+            renovar.setEnabled(linha.estado in ("ociosa", "descansando"))
+            if self.memoria_externa_ligada:
+                registrar = menu.addAction(
+                    "Registrar na memória externa agora", lambda: self.pedido_na_linha.emit("registrar", chave)
+                )
+                registrar.setEnabled(linha.estado == "ociosa")
+            menu.addSeparator()
         abrir = menu.addAction("Abrir pasta", lambda: acoes.abrir(caminho))
         abrir.setEnabled(os.path.isdir(caminho))
         return menu

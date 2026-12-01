@@ -109,7 +109,7 @@ def test_menu_linux_tem_submenus_e_parar(monkeypatch):
 
 def test_menu_fora_do_linux_fica_como_antes(monkeypatch):
     janela, _ = _janela(monkeypatch, linux=False)
-    textos = [a.text() for a in janela._menu.actions() if a.text()]
+    textos = [a.text() for a in janela._menu.actions() if a.text() and a.isVisible()]
     assert textos == [
         "Mostrar janela", "Microfone ligado", "Nova conversa", "Conversas salvas…",
         "Configurações…", "Sempre em primeiro plano", "Sair",

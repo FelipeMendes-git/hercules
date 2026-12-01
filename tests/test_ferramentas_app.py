@@ -24,6 +24,10 @@ class _AcoesFalsas:
         self.chamadas.append(("trocar", projeto, continuar_com))
         return "ok", False
 
+    async def enviar_para_projeto(self, projeto, pedido):
+        self.chamadas.append(("enviar", projeto, pedido))
+        return "ok", False
+
     async def nova_conversa(self, continuar_com):
         self.chamadas.append(("nova", continuar_com))
         return "ok", False
@@ -75,6 +79,9 @@ class _ControladorFalso:
         self.projeto_atual = self._lista[0]
         self.eventos = []
         self.depois = []
+        self.agendadas = []
+        self.trocas = []
+        self.envios = []
         self._ponte = _PonteFalsa()
         self.cfg = config.Config()
         self.mudancas = []
@@ -94,20 +101,53 @@ class _ControladorFalso:
     def _depois_do_turno(self, acao):
         self.depois.append(acao)
 
+    def _agendar(self, corrotina):
+        self.agendadas.append(corrotina)
+        corrotina.close()  # só interessa que foi pedido; o controlador de verdade roda no próprio loop
 
-def test_trocar_projeto_fica_para_o_fim_da_resposta(tmp_path):
+    def _trocar_projeto(self, projeto, anunciar=True, continuar_com="", parar=False):
+        async def trocar():
+            pass
+
+        self.trocas.append((projeto.nome, continuar_com))
+        return trocar()
+
+    def _enviar_para(self, projeto, pedido):
+        async def enviar():
+            pass
+
+        self.envios.append((projeto.nome, pedido))
+        return enviar()
+
+
+def test_trocar_projeto_muda_o_foco_na_hora_sem_esperar_a_resposta(tmp_path):
     controlador = _ControladorFalso(tmp_path)
     ferramentas = _FerramentasDoApp(controlador)
     texto, erro = asyncio.run(ferramentas.trocar_projeto("o site", "me diz o que falta"))
     assert not erro and "site" in texto
-    assert len(controlador.depois) == 1  # executa quando a resposta terminar
+    assert controlador.trocas == [("site", "me diz o que falta")]  # agendado já, não "depois do turno"
+    assert not controlador.depois
 
     texto, erro = asyncio.run(ferramentas.trocar_projeto("banana", ""))
     assert erro and "educai" in texto  # lista os projetos para o Claude escolher
 
     texto, erro = asyncio.run(ferramentas.trocar_projeto("educai", ""))
     assert not erro and "já está" in texto
-    assert len(controlador.depois) == 1
+    assert len(controlador.trocas) == 1
+
+
+def test_enviar_para_projeto_manda_o_pedido_sem_trocar_o_foco(tmp_path):
+    controlador = _ControladorFalso(tmp_path)
+    ferramentas = _FerramentasDoApp(controlador)
+    texto, erro = asyncio.run(ferramentas.enviar_para_projeto("o site", "arruma o menu"))
+    assert not erro and "site" in texto
+    assert controlador.envios == [("site", "arruma o menu")] and not controlador.trocas
+    assert controlador.projeto_atual.nome == "educai"
+
+    texto, erro = asyncio.run(ferramentas.enviar_para_projeto("banana", "x"))
+    assert erro and "educai" in texto
+    texto, erro = asyncio.run(ferramentas.enviar_para_projeto("site", "  "))
+    assert erro
 
 
 def test_copiar_abrir_e_desfazer(tmp_path):

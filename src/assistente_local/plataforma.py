@@ -203,6 +203,166 @@ def devolver_memoria() -> None:
         ctypes.CDLL("libc.so.6").malloc_trim(0)
 
 
+def memoria_livre_gib() -> float | None:
+    """Memória física livre, em GiB; None se não deu para saber (quem chama não deve bloquear por isso)."""
+    try:
+        if WINDOWS:
+            import ctypes
+
+            class _Memoria(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("sullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            estado = _Memoria()
+            estado.dwLength = ctypes.sizeof(_Memoria)
+            if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(estado)):
+                return None
+            return estado.ullAvailPhys / 2**30
+        if LINUX:
+            for linha in Path("/proc/meminfo").read_text().splitlines():
+                if linha.startswith("MemAvailable:"):
+                    return int(linha.split()[1]) / 2**20  # kB -> GiB
+    except Exception as erro:  # noqa: BLE001
+        log.debug("Não consegui medir a memória livre: %s", erro)
+    return None
+
+
+def processos_descendentes() -> list[tuple[str, float]]:
+    """Os processos abertos por este app (o Claude Code e o que ele roda): [(nome, MB de memória)]. Vazio se não souber."""
+    try:
+        if WINDOWS:
+            return _descendentes_windows()
+        if LINUX:
+            return _descendentes_linux()
+    except Exception as erro:  # noqa: BLE001
+        log.debug("Não consegui listar os processos filhos: %s", erro)
+    return []
+
+
+def memoria_do_app_mb() -> float | None:
+    """Memória física que este processo está usando, em MB."""
+    try:
+        if WINDOWS:
+            return _memoria_do_processo_windows(os.getpid())
+        if LINUX:
+            return _memoria_do_processo_linux(os.getpid())
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _memoria_do_processo_windows(pid: int) -> float | None:
+    import ctypes
+    from ctypes import wintypes
+
+    class _Contadores(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD), ("PeakWorkingSetSize", ctypes.c_size_t),
+            ("WorkingSetSize", ctypes.c_size_t), ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPagedPoolUsage", ctypes.c_size_t), ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaNonPagedPoolUsage", ctypes.c_size_t), ("PagefileUsage", ctypes.c_size_t),
+            ("PeakPagefileUsage", ctypes.c_size_t),
+        ]
+
+    kernel32, psapi = ctypes.windll.kernel32, ctypes.windll.psapi
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    manipulador = kernel32.OpenProcess(0x1000 | 0x0010, False, pid)  # QUERY_LIMITED_INFORMATION | VM_READ
+    if not manipulador:
+        manipulador = kernel32.OpenProcess(0x0400 | 0x0010, False, pid)  # QUERY_INFORMATION | VM_READ
+    if not manipulador:
+        return None
+    try:
+        contadores = _Contadores()
+        contadores.cb = ctypes.sizeof(_Contadores)
+        psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(_Contadores), wintypes.DWORD]
+        if not psapi.GetProcessMemoryInfo(manipulador, ctypes.byref(contadores), contadores.cb):
+            return None
+        return contadores.WorkingSetSize / 2**20
+    finally:
+        kernel32.CloseHandle(manipulador)
+
+
+def _descendentes_windows() -> list[tuple[str, float]]:
+    import ctypes
+    from ctypes import wintypes
+
+    class _Entrada(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", wintypes.LONG), ("dwFlags", wintypes.DWORD),
+            ("szExeFile", ctypes.c_wchar * 260),
+        ]
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    foto = kernel32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+    if foto in (None, wintypes.HANDLE(-1).value, -1):
+        return []
+    todos: dict[int, tuple[int, str]] = {}
+    try:
+        entrada = _Entrada()
+        entrada.dwSize = ctypes.sizeof(_Entrada)
+        ok = kernel32.Process32FirstW(foto, ctypes.byref(entrada))
+        while ok:
+            todos[entrada.th32ProcessID] = (entrada.th32ParentProcessID, entrada.szExeFile)
+            ok = kernel32.Process32NextW(foto, ctypes.byref(entrada))
+    finally:
+        kernel32.CloseHandle(foto)
+    return _so_os_descendentes(todos, _memoria_do_processo_windows)
+
+
+def _memoria_do_processo_linux(pid: int) -> float | None:
+    with open(f"/proc/{pid}/statm", encoding="ascii") as leitura:
+        paginas = int(leitura.read().split()[1])
+    return paginas * os.sysconf("SC_PAGE_SIZE") / 2**20
+
+
+def _descendentes_linux() -> list[tuple[str, float]]:
+    todos: dict[int, tuple[int, str]] = {}
+    for pasta in Path("/proc").iterdir():
+        if not pasta.name.isdigit():
+            continue
+        try:
+            conteudo = (pasta / "stat").read_text()
+            nome = conteudo[conteudo.index("(") + 1 : conteudo.rindex(")")]
+            resto = conteudo[conteudo.rindex(")") + 2 :].split()
+            todos[int(pasta.name)] = (int(resto[1]), nome)
+        except (OSError, ValueError, IndexError):
+            continue
+    return _so_os_descendentes(todos, _memoria_do_processo_linux)
+
+
+def _so_os_descendentes(todos: dict[int, tuple[int, str]], memoria) -> list[tuple[str, float]]:
+    """Dos processos do sistema (pid → (pai, nome)), os que descendem deste app, com a memória de cada um."""
+    meus = {os.getpid()}
+    mudou = True
+    while mudou:
+        mudou = False
+        for pid, (pai, _nome) in todos.items():
+            if pai in meus and pid not in meus:
+                meus.add(pid)
+                mudou = True
+    meus.discard(os.getpid())
+    achados = []
+    for pid in meus:
+        try:
+            mb = memoria(pid)
+        except OSError:
+            mb = None
+        achados.append((todos[pid][1], mb or 0.0))
+    return achados
+
+
 def pasta_runtime() -> Path:
     """Pasta para arquivos de trava e afins (some quando o usuário sai da sessão)."""
     valor = os.environ.get("XDG_RUNTIME_DIR")

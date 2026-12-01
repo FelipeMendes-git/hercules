@@ -379,6 +379,57 @@ class CartaoAprovacao(QFrame):
         _repolir(self)
 
 
+class CaixaDeAprovacoes(QFrame):
+    """Permissões que esperam resposta de outros projetos (as da conversa na tela ficam no chat).
+
+    A que está sendo perguntada por voz agora ("a da vez") fica marcada; o clique responde qualquer uma.
+    """
+
+    def __init__(self, responder: Callable[[str, bool, bool], None]) -> None:
+        super().__init__()
+        self.setObjectName("caixaAprovacoes")
+        self._responder = responder
+        self._coluna = QVBoxLayout(self)
+        self._coluna.setContentsMargins(10, 8, 10, 8)
+        self._coluna.setSpacing(6)
+        self.hide()
+
+    def definir(self, pedidos: list[ev.PedidoAprovacao], da_vez: str = "") -> None:
+        while self._coluna.count():
+            item = self._coluna.takeAt(0)
+            if item.widget() is not None:
+                item.widget().deleteLater()
+        self.setVisible(bool(pedidos))
+        if not pedidos:
+            return
+        titulo = "Esperando a sua resposta" if len(pedidos) == 1 else f"{len(pedidos)} permissões esperando você"
+        self._coluna.addWidget(rotulo(titulo.upper(), "autor", selecionavel=False))
+        for pedido in pedidos:
+            linha = QFrame()
+            linha.setObjectName("cartaoAprovacao" if pedido.id == da_vez else "cartao")
+            quadro = QVBoxLayout(linha)
+            quadro.setContentsMargins(10, 8, 10, 8)
+            quadro.setSpacing(4)
+            nome = pedido.projeto or "Outro projeto"
+            marca = "  ·  perguntando por voz agora" if pedido.id == da_vez else ""
+            quadro.addWidget(rotulo(f"{nome}{marca}", "meta", selecionavel=False))
+            quadro.addWidget(rotulo(pedido.pergunta, "tituloCartao"))
+            if pedido.detalhe and pedido.detalhe not in pedido.pergunta:
+                quadro.addWidget(rotulo(pedido.detalhe, "detalhe"))
+            botoes = QHBoxLayout()
+            aprovar, negar, sempre = QPushButton("Aprovar"), QPushButton("Negar"), QPushButton("Sempre")
+            aprovar.setObjectName("primario")
+            sempre.setToolTip("Aprova agora e não pergunta de novo por esse tipo de ação nessa conversa.")
+            for botao in (aprovar, negar, sempre):
+                botoes.addWidget(botao)
+            botoes.addStretch(1)
+            quadro.addLayout(botoes)
+            aprovar.clicked.connect(lambda _=False, i=pedido.id: self._responder(i, True, False))
+            negar.clicked.connect(lambda _=False, i=pedido.id: self._responder(i, False, False))
+            sempre.clicked.connect(lambda _=False, i=pedido.id: self._responder(i, True, True))
+            self._coluna.addWidget(linha)
+
+
 class CartaoLogin(QFrame):
     """Explica e resolve a falta de login no Claude Code."""
 

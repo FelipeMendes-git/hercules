@@ -18,6 +18,7 @@ def _argumentos(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--console", action="store_true", help="roda sem janela, mostrando tudo no terminal")
     parser.add_argument("--bandeja", action="store_true", help="abre escondido na bandeja (ao iniciar com o sistema)")
     parser.add_argument("--debug", action="store_true", help="grava mais detalhes no log")
+    parser.add_argument("--diagnostico", action="store_true", help="liga o modo diagnóstico ao abrir (registros em dados/diagnostico)")
     return parser.parse_args(argv)
 
 
@@ -67,6 +68,8 @@ def main(argv: list[str] | None = None) -> int:
     ambiente.limpar_heranca_claude()
     unica = _sou_a_unica_instancia()
     cfg = config.carregar()
+    if args.diagnostico:
+        cfg.diagnostico.ligado = True
     if cfg.interface.prioridade_baixa:
         _prioridade_baixa()
     if args.console:

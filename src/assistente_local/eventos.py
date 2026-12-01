@@ -71,6 +71,7 @@ class NivelMicrofone:
 class FalaUsuario:
     texto: str
     origem: str = "voz"  # voz | teclado
+    linha: str = ""  # chave da linha (projeto) a que a fala pertence; vazio = a linha em foco
 
 
 @dataclass
@@ -93,22 +94,25 @@ class Fila:
     """Pedidos esperando o Claude terminar o que está fazendo, na ordem: (id, pedido)."""
 
     itens: list[tuple[str, str]] = field(default_factory=list)
+    linha: str = ""
 
 
 @dataclass
 class InicioResposta:
-    pass
+    linha: str = ""
 
 
 @dataclass
 class TextoClaude:
     texto: str
+    linha: str = ""
 
 
 @dataclass
 class AcaoClaude:
     descricao: str
     ferramenta: str
+    linha: str = ""
 
 
 @dataclass
@@ -120,6 +124,8 @@ class FimResposta:
     interrompida: bool = False
     texto: str = ""  # resposta completa visível (para copiar)
     arquivos: list[str] = field(default_factory=list)  # arquivos e pastas criados ou citados
+    linha: str = ""
+    projeto: str = ""  # nome do projeto da linha (a janela usa no balão de linhas em segundo plano)
 
 
 @dataclass
@@ -129,6 +135,8 @@ class PedidoAprovacao:
     detalhe: str
     ferramenta: str
     chave_sempre: str = ""
+    linha: str = ""
+    projeto: str = ""
 
 
 @dataclass
@@ -136,6 +144,14 @@ class AprovacaoResolvida:
     id: str
     aprovado: bool
     por: str
+    linha: str = ""
+
+
+@dataclass
+class AprovacaoDaVez:
+    """Entre as permissões esperando, esta é a que o app está perguntando por voz agora (o "sim" e o "não" valem para ela)."""
+
+    id: str
 
 
 @dataclass
@@ -151,6 +167,7 @@ class ConversaCarregada:
 
     projeto: str
     entradas: list[dict] = field(default_factory=list)
+    linha: str = ""
 
 
 @dataclass
@@ -160,7 +177,46 @@ class ConversasMudaram:
 
 @dataclass
 class ConversaNova:
-    pass
+    linha: str = ""
+
+
+@dataclass
+class LinhaMudou:
+    """Estado ao vivo de uma linha de trabalho (um projeto), para a barra lateral."""
+
+    chave: str
+    nome: str
+    caminho: str
+    estado: str = "ociosa"  # ociosa | pensando | aprovacao | descansando | aguardando_vaga | renovando
+    foco: bool = False
+    resposta_nova: bool = False
+    fila: int = 0
+    contexto_pct: float | None = None
+    custo_usd: float = 0.0
+    tokens: int | None = None
+
+
+@dataclass
+class LinhaFechada:
+    """A linha deste projeto foi removida (projeto arquivado ou removido)."""
+
+    chave: str
+
+
+@dataclass
+class Falando:
+    """O que a voz do assistente está dizendo agora (a bolinha mostra no balão)."""
+
+    linha: str
+    projeto: str
+    texto: str
+
+
+@dataclass
+class LinhaRenovada:
+    chave: str
+    motivo: str
+    tokens_antes: int | None = None
 
 
 @dataclass

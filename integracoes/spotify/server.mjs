@@ -7,7 +7,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { exec } from 'node:child_process';
+import { abrir, abrirSpotify, comDispositivo, criarGarantidor, ESPERA_PADRAO_MS } from './dispositivo.mjs';
 
 const REDIRECT = 'http://127.0.0.1:8888/callback';
 const SCOPES = 'user-read-playback-state user-modify-playback-state user-read-currently-playing';
@@ -42,7 +42,16 @@ async function accessToken() {
   return n.access_token;
 }
 
-async function api(method, path, body, retried = false) {
+// Espera máxima (ms) pelo Spotify aparecer como dispositivo depois de aberto (variável SPOTIFY_ESPERA_MS para mudar).
+const ESPERA_MS = Number(process.env.SPOTIFY_ESPERA_MS) || ESPERA_PADRAO_MS;
+const garantirDispositivo = criarGarantidor({
+  listar: async () => (await api('GET', '/me/player/devices', undefined, { semDispositivo: true }))?.devices ?? [],
+  transferir: (id) => api('PUT', '/me/player', { device_ids: [id], play: false }, { semDispositivo: true }),
+  abrirApp: () => abrirSpotify(),
+  espera: ESPERA_MS,
+});
+
+async function api(method, path, body, opcoes = {}) {
   const r = await fetch(`https://api.spotify.com/v1${path}`, {
     method,
     headers: { Authorization: `Bearer ${await accessToken()}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
@@ -55,13 +64,13 @@ async function api(method, path, body, retried = false) {
   try { j = text ? JSON.parse(text) : null; } catch { if (!r.ok) j = { error: { message: text } }; }
   if (!r.ok) {
     const msg = j?.error?.message || r.statusText;
-    if (r.status === 404 && /device/i.test(msg) && !retried) {
-      // Sem dispositivo ativo: abre o app do Spotify, espera subir e tenta uma vez de novo.
-      exec('start "" "spotify:"');
-      await new Promise((ok) => setTimeout(ok, 8000));
-      return api(method, path, body, true);
+    if (r.status === 404 && /device/i.test(msg) && !opcoes.semDispositivo) {
+      // Sem dispositivo ativo. Pode ser o Spotify fechado (abre e ESPERA aparecer: leva de 5 a 30 s, também na aba do
+      // navegador) ou aberto e parado (transfere a reprodução para ele). Depois repete o comando nesse dispositivo.
+      const dispositivo = await garantirDispositivo();
+      return api(method, comDispositivo(path, dispositivo.id), body, { semDispositivo: true });
     }
-    if (r.status === 404 && /device/i.test(msg)) throw new Error('Nenhum dispositivo ativo: abra o Spotify no PC (ou toque algo nele uma vez) e tente de novo.');
+    if (r.status === 404 && /device/i.test(msg)) throw new Error('Nenhum dispositivo do Spotify disponível: abra o Spotify (app ou navegador) e tente de novo.');
     if (r.status === 403) throw new Error(`Spotify recusou (403): ${msg}. O controle de reprodução exige conta Premium.`);
     throw new Error(`Spotify ${r.status}: ${msg}`);
   }
@@ -95,7 +104,7 @@ function login() {
         client_id: CLIENT_ID, response_type: 'code', redirect_uri: REDIRECT, scope: SCOPES, state,
         code_challenge_method: 'S256', code_challenge: b64(createHash('sha256').update(verifier).digest()),
       });
-      exec(`start "" "${url}"`);
+      abrir(url);
     });
     setTimeout(() => { srv.close(); reject(new Error('Tempo esgotado esperando a autorização.')); }, 120_000);
   });
@@ -123,6 +132,11 @@ const search = async (q, type = 'track') => (await api('GET', `/search?${new URL
 const server = new McpServer({ name: 'hercules-spotify', version: '1.0.0' });
 
 server.registerTool('spotify_login', { description: 'Autoriza a conta do Spotify (abre o navegador; só na primeira vez).' }, async () => { await login(); return ok('Spotify conectado.'); });
+
+server.registerTool('spotify_devices', { description: 'Lista os dispositivos do Spotify (app, navegador, celular) e qual está ativo.' }, async () => {
+  const ds = (await api('GET', '/me/player/devices', undefined, { semDispositivo: true }))?.devices ?? [];
+  return ok(ds.map((d) => `${d.is_active ? '▶' : ' '} ${d.name} (${d.type})`).join('\n') || 'Nenhum dispositivo: o Spotify está fechado.');
+});
 
 server.registerTool('spotify_search', {
   description: 'Busca no Spotify e lista até 5 resultados com URI.',

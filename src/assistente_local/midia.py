@@ -84,6 +84,43 @@ def interpretar_midia(texto: str) -> tuple[str, int] | None:
     return acao, 1
 
 
+# Pedidos de música que precisam do Claude (procurar e tocar uma faixa no Spotify ou no YouTube Music): não são
+# comandos simples como "pausa", mas também não devem esperar o projeto em que o usuário está trabalhando.
+_VERBOS_DE_TOCAR = {"toca", "toque", "tocar", "tocando"}  # "toca X" já é pedido de música por si só
+_VERBOS_DE_COLOCAR = {"coloca", "coloque", "colocar", "poe", "ponha", "bota", "bote", "reproduz", "reproduza", "busca",
+                      "procura", "procure", "abre", "abra"}
+_PALAVRAS_DE_MUSICA = {"musica", "musicas", "cancao", "faixa", "playlist", "album", "spotify", "youtube", "som", "disco",
+                       "banda", "cantor", "cantora", "clipe"}
+_PALAVRAS_DE_CODIGO = {"arquivo", "arquivos", "pasta", "codigo", "funcao", "teste", "testes", "commit", "projeto",
+                       "servidor", "tela", "botao", "banco", "api", "script", "build", "deploy", "branch", "erro",
+                       "bug", "log", "logs", "terminal", "comando", "pagina", "componente", "rota", "tabela",
+                       "documento", "readme", "config", "configuracao", "lib", "pacote", "modulo", "classe"}
+
+
+def eh_pedido_de_musica(texto: str) -> bool:
+    """A frase pede para tocar algo ("toque a música CLT", "coloca uma música no Spotify", "quero ouvir Djavan")?
+
+    Conservador: na dúvida, é um pedido comum (segue para o projeto). "Toca" sozinho já basta, a não ser que a frase
+    fale de código; "coloca/põe/bota" só valem junto de uma palavra de música.
+    """
+    palavras = normalizar(texto).split()
+    if not palavras or len(palavras) > 18:
+        return False
+    conjunto = set(palavras)
+    nome_de_musica = bool(conjunto & _PALAVRAS_DE_MUSICA)
+    de_codigo = bool(conjunto & _PALAVRAS_DE_CODIGO)
+    inicio = palavras[:3]
+    if palavras[0] in {"quero", "queria", "vou", "vamos"} and any(p in {"ouvir", "escutar"} for p in palavras[1:3]):
+        return not de_codigo or nome_de_musica
+    if palavras[0] in {"ouve", "ouca", "escuta", "escute"} and nome_de_musica:
+        return True
+    if any(p in _VERBOS_DE_TOCAR for p in inicio):
+        return nome_de_musica or not de_codigo
+    if any(p in _VERBOS_DE_COLOCAR for p in inicio):
+        return nome_de_musica and not (de_codigo and not conjunto & {"musica", "musicas", "spotify", "playlist", "youtube"})
+    return False
+
+
 # ------------------------------------------------------------------ execução
 _VK_VOLUME = {AUMENTAR: 0xAF, DIMINUIR: 0xAE}  # cada toque muda 2% do volume do Windows
 _VK_MIDIA = {PROXIMA: 0xB0, ANTERIOR: 0xB1, PAUSAR: 0xB3, TOCAR: 0xB3}

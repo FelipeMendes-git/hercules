@@ -42,6 +42,7 @@ from claude_agent_sdk import (
 )
 
 from . import plataforma, tela, youtube_music
+from .memoria_externa import permitido_no_registro
 from .marca import ID_APP, NOME_APP, VERSAO
 from .texto_fala import FERRAMENTAS_DE_COMANDO, descrever_ferramenta
 
@@ -98,13 +99,25 @@ em lugar nenhum, a não ser que ele peça. Fora do {app}, ele usa o Claude do je
 
 # Controle do app
 Depois que ele chama o assistente pelo nome, você cuida de tudo, inclusive do próprio app, pelas ferramentas do \
-servidor "app": listar_projetos, trocar_projeto, nova_conversa, copiar, abrir, desfazer, ajustar_claude e ver_tela. \
-Use-as \
+servidor "app": listar_projetos, trocar_projeto, enviar_para_projeto, cadastrar_projeto, \
+cadastrar_pasta_de_projetos, aprender_nome_de_projeto, nova_conversa, copiar, abrir, desfazer, ajustar_claude e \
+ver_tela. Use-as \
 sem pedir confirmação quando ele pedir para trocar de projeto, começar uma conversa nova, copiar algo para colar, \
 abrir um arquivo ou uma pasta, desfazer as alterações do último pedido, ou mudar o seu esforço ou modelo (por \
 exemplo: "responde mais rápido" pede esforço low; "pensa com mais cuidado", high ou max; "usa o Sonnet").
-- trocar_projeto e nova_conversa acontecem quando a sua resposta terminar. Se ele pediu mais alguma coisa para \
-fazer depois da troca, passe esse pedido em `continuar_com`: o app manda o pedido para você na conversa nova.
+- O app mantém várias conversas ao mesmo tempo, uma por projeto (cada projeto é uma "linha" que trabalha sozinha). \
+trocar_projeto só muda para onde ele está falando: não interrompe nenhum projeto e acontece na hora. Se ele pediu \
+mais alguma coisa para fazer no projeto novo, passe esse pedido em `continuar_com`: o app o envia para a conversa \
+daquele projeto, que responde sozinha.
+- enviar_para_projeto pede um trabalho a outro projeto sem mudar para onde ele está falando e sem interromper o \
+que você está fazendo; o outro projeto responde por conta própria. Use quando ele mandar algo para outro projeto \
+enquanto continua falando com você.
+- Quando ele disser ONDE um projeto fica ou onde ficam os projetos dele, ou ensinar como o nome de um projeto é escrito ou \
+pronunciado (por exemplo, soletrar), SALVE: cadastrar_projeto (pasta + como o nome foi ouvido), \
+cadastrar_pasta_de_projetos ou aprender_nome_de_projeto. Só trocar_projeto não guarda nada: da próxima vez o app não \
+acharia o projeto. Confirme em uma frase curta o que ficou salvo.
+- nova_conversa acontece quando a sua resposta terminar. Se ele pediu mais alguma coisa para fazer depois, passe \
+esse pedido em `continuar_com`: o app manda o pedido para você na conversa nova.
 - Se ele pedir para repetir, repita a sua última linha <falar>.
 - ver_tela tira um print da tela dele na hora e mostra a imagem para você. Use sem pedir confirmação sempre que ele \
 se referir ao que está na tela ("olha a minha tela", "tá vendo isso?", "esse botão aqui", "o que apareceu", "como \
@@ -228,6 +241,15 @@ class EventoAcao:
 
 
 @dataclass
+class UsoContexto:
+    """Quanto da janela de contexto da conversa já foi usado."""
+
+    tokens: int
+    maximo: int
+    percentual: float  # 0 a 100
+
+
+@dataclass
 class EventoFim:
     texto_final: str
     sessao: str | None
@@ -247,6 +269,10 @@ PREFIXO_APP = "mcp__app__"
 FERRAMENTAS_DO_APP = (
     "listar_projetos",
     "trocar_projeto",
+    "enviar_para_projeto",
+    "cadastrar_projeto",
+    "cadastrar_pasta_de_projetos",
+    "aprender_nome_de_projeto",
     "nova_conversa",
     "copiar",
     "abrir",
@@ -262,6 +288,14 @@ class AcoesDoApp(Protocol):
     async def listar_projetos(self) -> tuple[str, bool]: ...
 
     async def trocar_projeto(self, projeto: str, continuar_com: str) -> tuple[str, bool]: ...
+
+    async def enviar_para_projeto(self, projeto: str, pedido: str) -> tuple[str, bool]: ...
+
+    async def cadastrar_projeto(self, pasta: str, apelidos: str) -> tuple[str, bool]: ...
+
+    async def cadastrar_pasta_de_projetos(self, pasta: str) -> tuple[str, bool]: ...
+
+    async def aprender_nome_de_projeto(self, projeto: str, como_ouvi: str) -> tuple[str, bool]: ...
 
     async def nova_conversa(self, continuar_com: str) -> tuple[str, bool]: ...
 
@@ -288,14 +322,88 @@ _CONTINUAR = {
 
 
 def criar_ferramentas_do_app(acoes: AcoesDoApp) -> list[SdkMcpTool]:
-    @tool("listar_projetos", "Lista os projetos (pastas) que o app conhece, com caminho, e qual é o atual.", {})
+    @tool(
+        "listar_projetos",
+        "Lista os projetos (pastas) que o app conhece, com caminho, qual está em foco e quais estão trabalhando.",
+        {},
+    )
     async def listar_projetos(_args):
         return _resultado(*await acoes.listar_projetos())
 
     @tool(
+        "enviar_para_projeto",
+        "Pede um trabalho a OUTRO projeto, sem mudar para onde o usuário está falando e sem interromper você. O "
+        "outro projeto tem a sua própria conversa e responde sozinho, por voz e na janela.",
+        {
+            "type": "object",
+            "properties": {
+                "projeto": {
+                    "type": "string",
+                    "description": "Nome do projeto (aceita aproximado, como o usuário falou) ou caminho de uma pasta.",
+                },
+                "pedido": {"type": "string", "description": "O que o usuário quer que seja feito lá, do jeito que ele pediu."},
+            },
+            "required": ["projeto", "pedido"],
+        },
+    )
+    async def enviar_para_projeto(args):
+        return _resultado(*await acoes.enviar_para_projeto(str(args.get("projeto", "")), str(args.get("pedido", ""))))
+
+    @tool(
+        "cadastrar_projeto",
+        "Guarda uma pasta como projeto do app (fica salvo: o app passa a achá-lo pelo nome e pelo assunto), com os jeitos "
+        "de falar o nome dele. Use quando o usuário disser onde um projeto fica, ou ensinar como o nome dele é escrito "
+        "ou pronunciado. Só trocar de projeto NÃO guarda nada.",
+        {
+            "type": "object",
+            "properties": {
+                "pasta": {"type": "string", "description": "Caminho da pasta do projeto."},
+                "apelidos": {
+                    "type": "string",
+                    "description": "Opcional: como o reconhecimento de voz costuma escrever o nome, separados por vírgula.",
+                },
+            },
+            "required": ["pasta"],
+        },
+    )
+    async def cadastrar_projeto(args):
+        return _resultado(*await acoes.cadastrar_projeto(str(args.get("pasta", "")), str(args.get("apelidos") or "")))
+
+    @tool(
+        "cadastrar_pasta_de_projetos",
+        "Guarda a pasta em que o usuário mantém TODOS os projetos (cada subpasta vira um projeto que o app acha pelo "
+        "nome). Use quando ele disser algo como \"meus projetos ficam em ...\". Vale para o sistema atual; o que foi "
+        "guardado para o outro sistema (Windows ou Linux) continua intacto.",
+        {
+            "type": "object",
+            "properties": {"pasta": {"type": "string", "description": "Caminho da pasta que contém os projetos."}},
+            "required": ["pasta"],
+        },
+    )
+    async def cadastrar_pasta_de_projetos(args):
+        return _resultado(*await acoes.cadastrar_pasta_de_projetos(str(args.get("pasta", ""))))
+
+    @tool(
+        "aprender_nome_de_projeto",
+        "Ensina ao app como o usuário fala o nome de um projeto, para que o reconhecimento de voz acerte da próxima vez "
+        "(fica salvo). Use quando ele corrigir ou soletrar o nome de um projeto (\"é K-R-E-U-X\", \"o nome é pronunciado "
+        "assim\").",
+        {
+            "type": "object",
+            "properties": {
+                "projeto": {"type": "string", "description": "O projeto (nome certo ou caminho)."},
+                "como_ouvi": {"type": "string", "description": "Como o nome foi ouvido/escrito errado (ex.: \"Cruze\")."},
+            },
+            "required": ["projeto", "como_ouvi"],
+        },
+    )
+    async def aprender_nome_de_projeto(args):
+        return _resultado(*await acoes.aprender_nome_de_projeto(str(args.get("projeto", "")), str(args.get("como_ouvi", ""))))
+
+    @tool(
         "trocar_projeto",
-        "Muda a pasta em que você trabalha. A troca acontece quando a sua resposta terminar; a próxima mensagem já "
-        "começa no projeto novo, na conversa daquele projeto.",
+        "Muda para onde o usuário está falando: o foco passa para o projeto escolhido, na conversa dele. Acontece na "
+        "hora e não interrompe nenhum projeto que esteja trabalhando.",
         {
             "type": "object",
             "properties": {
@@ -386,7 +494,20 @@ def criar_ferramentas_do_app(acoes: AcoesDoApp) -> list[SdkMcpTool]:
     async def ver_tela(args):
         return await ver_a_tela(str(args.get("alvo") or "monitor"), int(args.get("monitor") or 1))
 
-    return [listar_projetos, trocar_projeto, nova_conversa, copiar, abrir, desfazer, ajustar_claude, ver_tela]
+    return [
+        listar_projetos,
+        trocar_projeto,
+        enviar_para_projeto,
+        cadastrar_projeto,
+        cadastrar_pasta_de_projetos,
+        aprender_nome_de_projeto,
+        nova_conversa,
+        copiar,
+        abrir,
+        desfazer,
+        ajustar_claude,
+        ver_tela,
+    ]
 
 
 async def ver_a_tela(alvo: str, monitor: int, capturar=tela.capturar) -> dict[str, Any]:
@@ -539,11 +660,18 @@ class PonteClaude:
         self._nota_proxima = ""
         self._stderr: list[str] = []
         self.info: tuple[str, str] = ("", "")  # (modelo, permissões) que o Claude Code confirmou
+        self._interno: dict | None = None  # turno do app (resumo, registro) em andamento: o que ele pode usar sem perguntar
+        self.pastas_extras: list[str] = []  # pastas fora do projeto que a sessão pode acessar (o cofre da memória externa)
+        self.instrucoes_do_app = ""  # instruções extras que o app põe no prompt desta sessão (ex.: usar subagentes)
 
     # ------------------------------------------------------------------ API
-    async def iniciar(self) -> None:
-        self._cli, self.descricao_cli = await asyncio.to_thread(resolver_cli, self.cfg.cli)
-        log.info("Usando %s (%s)", self.descricao_cli, self._cli or "busca do SDK")
+    async def iniciar(self, cli_resolvido: tuple[str | None, str] | None = None) -> None:
+        """Abre a fila de trabalho. ``cli_resolvido``: o (caminho, descrição) já achado por outra ponte (resolver é lento)."""
+        if cli_resolvido is not None:
+            self._cli, self.descricao_cli = cli_resolvido
+        else:
+            self._cli, self.descricao_cli = await asyncio.to_thread(resolver_cli, self.cfg.cli)
+            log.info("Usando %s (%s)", self.descricao_cli, self._cli or "busca do SDK")
         self._fila = asyncio.Queue()
         self._tarefa = asyncio.create_task(self._trabalhador(), name="ponte-claude")
 
@@ -565,11 +693,60 @@ class PonteClaude:
 
     async def descansar(self) -> None:
         """Fecha o Claude Code para liberar memória; a conversa continua e é retomada depois."""
+        if self._fila is None:
+            return  # nunca abriu: nada para fechar
         await self._pedir("descansar")
 
     @property
     def conectado(self) -> bool:
         return self._cliente is not None
+
+    async def uso_de_contexto(self) -> "UsoContexto | None":
+        """Quanto do contexto da conversa já foi usado (como o /context do Claude Code). None se não deu para saber."""
+        if self._fila is None or self._cliente is None:
+            return None
+        try:
+            return await self._pedir("contexto")
+        except Exception as erro:  # noqa: BLE001
+            log.debug("Não consegui medir o contexto: %s", erro)
+            return None
+
+    async def perguntar_interno(
+        self, texto: str, pastas_permitidas: list[str] | None = None, skill: str = "", rotulo: str = ""
+    ) -> tuple[str, EventoFim | None]:
+        """Uma pergunta do app à sessão (resumo, registro): nada vai para a conversa nem para a voz.
+
+        Com `pastas_permitidas` e `skill`, a sessão pode ler e escrever arquivos nessas pastas (e no projeto) e usar essa
+        skill sem perguntar; qualquer outra coisa que peça permissão vira a pergunta normal ao usuário, marcada com `rotulo`.
+        """
+        textos: list[str] = []
+        fim: EventoFim | None = None
+        self._interno = {"pastas": list(pastas_permitidas or []), "skill": skill, "rotulo": rotulo}
+        try:
+            async for evento in self.perguntar(texto):
+                if isinstance(evento, EventoTexto):
+                    textos.append(evento.texto)
+                elif isinstance(evento, EventoFim):
+                    fim = evento
+        finally:
+            self._interno = None
+        return (fim.texto_final if fim and fim.texto_final else "\n\n".join(textos)), fim
+
+    @property
+    def rotulo_interno(self) -> str:
+        """Quando o turno em andamento é do app (ex.: "memória externa"), o nome dele; senão vazio."""
+        return str(self._interno.get("rotulo", "")) if self._interno else ""
+
+    def definir_nota(self, texto: str) -> None:
+        """Um texto que vai na frente da próxima pergunta (o resumo que abre uma conversa renovada)."""
+        self._nota_proxima = texto or ""
+
+    async def esquecer_sessao(self) -> None:
+        """Fecha o Claude Code e esquece a conversa: a próxima pergunta começa uma sessão nova, do zero."""
+        if self._fila is not None:
+            await self._pedir("esquecer")
+        else:
+            self.sessao = None
 
     async def perguntar(self, texto: str) -> AsyncIterator[EventoInfo | EventoTexto | EventoAcao | EventoFim]:
         assert self._fila is not None, "chame iniciar() antes"
@@ -592,6 +769,10 @@ class PonteClaude:
 
     async def desfazer(self) -> bool:
         return await self._pedir("desfazer")
+
+    @property
+    def iniciada(self) -> bool:
+        return self._fila is not None
 
     async def fechar(self) -> None:
         if self._tarefa is not None and not self._tarefa.done():
@@ -654,6 +835,13 @@ class PonteClaude:
                     resultado = await self._perguntar(*argumentos)
                 elif tipo == "desfazer":
                     resultado = await self._desfazer()
+                elif tipo == "contexto":
+                    resultado = await self._contexto()
+                elif tipo == "esquecer":
+                    await self._desconectar()
+                    self.sessao = None
+                    self._ponto_desfazer = None
+                    resultado = None
                 elif tipo == "fechar":
                     await self._desconectar()
                     if not futuro.done():
@@ -667,10 +855,21 @@ class PonteClaude:
                 if not futuro.done():
                     futuro.set_exception(erro)
 
+    async def _contexto(self) -> "UsoContexto | None":
+        if self._cliente is None:
+            return None
+        dados = await self._cliente.get_context_usage()
+        tokens = int(dados.get("totalTokens") or 0)
+        maximo = int(dados.get("maxTokens") or dados.get("rawMaxTokens") or 0)
+        pct = float(dados.get("percentage") or (100.0 * tokens / maximo if maximo else 0.0))
+        return UsoContexto(tokens, maximo, pct)
+
     def _opcoes(self, cwd: str, sessao: str | None) -> ClaudeAgentOptions:
         instrucoes = instrucoes_de_voz(resumir=self.cfg.respostas_resumidas)
         if self.cfg.instrucoes_extras.strip():
             instrucoes += "\n" + self.cfg.instrucoes_extras.strip() + "\n"
+        if self.instrucoes_do_app.strip():
+            instrucoes += "\n" + self.instrucoes_do_app.strip() + "\n"
         servidores = {}
         if self._acoes is not None:
             servidores["app"] = create_sdk_mcp_server("app", "1.0.0", criar_ferramentas_do_app(self._acoes))
@@ -691,6 +890,7 @@ class PonteClaude:
             effort=self.cfg.esforco or None,
             enable_file_checkpointing=True,
             # O padrão do SDK é 1 MB por mensagem; o print do ver_tela (PNG em base64) passa disso fácil.
+            add_dirs=[p for p in self.pastas_extras if p] or None,
             max_buffer_size=64 * 1024 * 1024,
             extra_args={"replay-user-messages": None},
             stderr=self._guardar_stderr,
@@ -802,8 +1002,8 @@ class PonteClaude:
                     if mensagem.is_error and not interrompido:
                         bruto = "; ".join(mensagem.errors or []) or (mensagem.result or "") or mensagem.subtype
                         erro = explicar_erro(bruto, self._stderr)
-                    if ponto and editou_arquivo and not erro:
-                        self._ponto_desfazer = ponto
+                    if ponto and editou_arquivo and not erro and self._interno is None:
+                        self._ponto_desfazer = ponto  # (o registro da memória externa não conta como pedido a desfazer)
                     final = "\n\n".join(textos) or (mensagem.result or "")
                     await eventos.put(
                         EventoFim(
@@ -843,6 +1043,10 @@ class PonteClaude:
             return PermissionResultAllow()  # ferramentas do próprio app: o usuário pediu por voz
         if ferramenta.startswith(("mcp__spotify__", youtube_music.PREFIXO)):
             return PermissionResultAllow()  # tocar, pausar, pular: baixo risco e já foi pedido por voz
+        if self._interno is not None and permitido_no_registro(
+            ferramenta, entrada, [self.cwd or "", *self._interno.get("pastas", [])], str(self._interno.get("skill", ""))
+        ):
+            return PermissionResultAllow()  # o registro da memória externa, dentro das pastas dele
         chave = chave_permissao(ferramenta, entrada)
         if chave in self._permitidos:
             return PermissionResultAllow()

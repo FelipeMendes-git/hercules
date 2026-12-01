@@ -13,12 +13,13 @@ import logging
 import os
 import re
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
 from . import caminhos
 from . import eventos as ev
+from .linha import chave_da_linha
 
 log = logging.getLogger(__name__)
 
@@ -43,6 +44,14 @@ class ResumoConversa:
     atualizado: datetime  # última mensagem gravada
 
 
+@dataclass
+class _Conversa:
+    """Uma conversa aberta (uma por linha de trabalho): o arquivo e o cabeçalho que será gravado nele."""
+
+    arquivo: Path | None = None
+    cabecalho: dict = field(default_factory=dict)
+
+
 class Historico:
     def __init__(self, pasta: Path | None = None):
         self.pasta = pasta or (caminhos.pasta_dados() / "conversas")
@@ -50,66 +59,102 @@ class Historico:
         self._arquivo_indice = self.pasta / "indice.json"
         self._indice: dict[str, str] = self._ler_indice()
         self._trava = threading.Lock()
-        self._atual: Path | None = None
-        self._cabecalho: dict = {}
+        self._abertas: dict[str, _Conversa] = {}  # chave da linha -> conversa aberta
+        self._foco = ""  # chave da linha que recebe os eventos sem `linha`
         self._resumos: dict[Path, tuple[tuple[int, int], ResumoConversa]] = {}  # não relê o que não mudou
 
-    # ------------------------------------------------------------------ conversa atual
+    # ------------------------------------------------------------------ conversas abertas (uma por linha)
     @property
     def arquivo_atual(self) -> Path | None:
-        return self._atual
+        """O arquivo da conversa da linha em foco."""
+        conversa = self._abertas.get(self._foco)
+        return conversa.arquivo if conversa else None
 
-    def abrir(self, projeto: str, caminho_projeto: str, sessao: str | None) -> list[dict]:
-        """Passa a gravar na conversa desta sessão (ou numa nova) e devolve o que já estava salvo."""
+    def definir_foco(self, chave: str) -> None:
         with self._trava:
-            self._cabecalho = {
+            self._foco = chave
+
+    def abrir(
+        self, projeto: str, caminho_projeto: str, sessao: str | None, linha: str | None = None, focar: bool = True
+    ) -> list[dict]:
+        """Passa a gravar na conversa desta sessão (ou numa nova) e devolve o que já estava salvo.
+
+        Cada linha de trabalho (projeto) tem a sua conversa aberta ao mesmo tempo; ``focar`` diz se esta
+        passa a receber os eventos sem ``linha``.
+        """
+        chave = linha or chave_da_linha(caminho_projeto)
+        conversa = _Conversa(
+            None,
+            {
                 "tipo": "conversa",
                 "projeto": projeto,
                 "caminho_projeto": caminho_projeto,
                 "sessao": sessao,
                 "inicio": _agora(),
-            }
-            self._atual = None
+            },
+        )
+        with self._trava:
             if sessao and sessao in self._indice:
                 arquivo = self.pasta / self._indice[sessao]
                 if arquivo.is_file():
-                    self._atual = arquivo
-        if self._atual is None:
+                    conversa.arquivo = arquivo
+            self._abertas[chave] = conversa
+            if focar or not self._foco:
+                self._foco = chave
+        if conversa.arquivo is None:
             return []  # o arquivo só é criado na primeira mensagem
-        return [e for e in self.ler(self._atual) if e.get("tipo") not in ("conversa", "sessao")]
+        return [e for e in self.ler(conversa.arquivo) if e.get("tipo") not in ("conversa", "sessao")]
 
-    def associar_sessao(self, sessao: str | None) -> None:
+    def entradas(self, chave: str) -> list[dict]:
+        """O que já está salvo na conversa aberta desta linha (sem reabrir nem criar nada)."""
+        conversa = self._abertas.get(chave)
+        if conversa is None or conversa.arquivo is None:
+            return []
+        return [e for e in self.ler(conversa.arquivo) if e.get("tipo") not in ("conversa", "sessao")]
+
+    def fechar(self, chave: str) -> None:
+        with self._trava:
+            self._abertas.pop(chave, None)
+            if self._foco == chave:
+                self._foco = ""
+
+    def associar_sessao(self, sessao: str | None, linha: str = "") -> None:
         if not sessao:
             return
         with self._trava:
-            if self._cabecalho.get("sessao") == sessao and (self._atual is None or sessao in self._indice):
+            conversa = self._abertas.get(linha or self._foco)
+            if conversa is None:
                 return
-            self._cabecalho["sessao"] = sessao
-            if self._atual is not None:
-                self._escrever({"t": _agora(), "tipo": "sessao", "sessao": sessao})
-                self._indexar(sessao)
+            if conversa.cabecalho.get("sessao") == sessao and (conversa.arquivo is None or sessao in self._indice):
+                return
+            conversa.cabecalho["sessao"] = sessao
+            if conversa.arquivo is not None:
+                self._escrever(conversa, {"t": _agora(), "tipo": "sessao", "sessao": sessao})
+                self._indexar(conversa, sessao)
 
-    def registrar(self, entrada: dict) -> None:
+    def registrar(self, entrada: dict, linha: str = "") -> None:
         with self._trava:
-            if not self._cabecalho:
+            conversa = self._abertas.get(linha or self._foco)
+            if conversa is None or not conversa.cabecalho:
                 return
-            if self._atual is None:
-                self._atual = self._novo_arquivo()
-                self._escrever(self._cabecalho)
-                if self._cabecalho.get("sessao"):
-                    self._indexar(self._cabecalho["sessao"])
-            self._escrever({"t": _agora(), **entrada})
+            if conversa.arquivo is None:
+                conversa.arquivo = self._novo_arquivo(conversa)
+                self._escrever(conversa, conversa.cabecalho)
+                if conversa.cabecalho.get("sessao"):
+                    self._indexar(conversa, conversa.cabecalho["sessao"])
+            self._escrever(conversa, {"t": _agora(), **entrada})
 
     def registrar_evento(self, evento: object) -> None:
-        """Grava o que importa de cada evento do controlador."""
+        """Grava o que importa de cada evento do controlador, na conversa da linha dele."""
+        linha = getattr(evento, "linha", "") or ""
         if isinstance(evento, ev.FalaUsuario):
-            self.registrar({"tipo": "voce", "texto": evento.texto, "origem": evento.origem})
+            self.registrar({"tipo": "voce", "texto": evento.texto, "origem": evento.origem}, linha)
         elif isinstance(evento, ev.InicioResposta):
-            self.registrar({"tipo": "inicio_resposta"})
+            self.registrar({"tipo": "inicio_resposta"}, linha)
         elif isinstance(evento, ev.TextoClaude):
-            self.registrar({"tipo": "claude", "texto": evento.texto})
+            self.registrar({"tipo": "claude", "texto": evento.texto}, linha)
         elif isinstance(evento, ev.AcaoClaude):
-            self.registrar({"tipo": "acao", "texto": evento.descricao, "ferramenta": evento.ferramenta})
+            self.registrar({"tipo": "acao", "texto": evento.descricao, "ferramenta": evento.ferramenta}, linha)
         elif isinstance(evento, ev.FimResposta):
             self.registrar(
                 {
@@ -120,14 +165,21 @@ class Historico:
                     "erro": evento.erro,
                     "interrompida": evento.interrompida,
                     "arquivos": evento.arquivos,
-                }
+                },
+                linha,
             )
         elif isinstance(evento, ev.PedidoAprovacao):
-            self.registrar({"tipo": "pedido", "id": evento.id, "pergunta": evento.pergunta, "detalhe": evento.detalhe})
+            self.registrar(
+                {"tipo": "pedido", "id": evento.id, "pergunta": evento.pergunta, "detalhe": evento.detalhe}, linha
+            )
         elif isinstance(evento, ev.AprovacaoResolvida):
-            self.registrar({"tipo": "resposta_pedido", "id": evento.id, "aprovado": evento.aprovado, "por": evento.por})
+            self.registrar(
+                {"tipo": "resposta_pedido", "id": evento.id, "aprovado": evento.aprovado, "por": evento.por}, linha
+            )
         elif isinstance(evento, ev.Aviso) and evento.nivel == "erro":
             self.registrar({"tipo": "aviso", "texto": evento.mensagem, "nivel": "erro"})
+        elif isinstance(evento, ev.LinhaRenovada):
+            self.registrar({"tipo": "marco", "texto": f"Contexto renovado ({evento.motivo})"}, evento.chave)
 
     # ------------------------------------------------------------------ consulta
     def listar(self) -> list[ResumoConversa]:
@@ -189,8 +241,9 @@ class Historico:
                     continue
                 apagadas += 1
                 self._resumos.pop(arquivo, None)
-                if arquivo == self._atual:
-                    self._atual, self._cabecalho = None, {}
+                for conversa in self._abertas.values():
+                    if conversa.arquivo == arquivo:
+                        conversa.arquivo = None  # a próxima mensagem cria um arquivo novo
             self._indice = {s: a for s, a in self._indice.items() if (self.pasta / a).is_file()}
             self._salvar_indice()
         return apagadas
@@ -248,8 +301,8 @@ class Historico:
         return "\n".join(linhas).strip() + "\n"
 
     # ------------------------------------------------------------------ arquivos
-    def _novo_arquivo(self) -> Path:
-        pasta = self.pasta / _nome_de_pasta(self._cabecalho.get("projeto", "projeto"))
+    def _novo_arquivo(self, conversa: _Conversa) -> Path:
+        pasta = self.pasta / _nome_de_pasta(conversa.cabecalho.get("projeto", "projeto"))
         pasta.mkdir(parents=True, exist_ok=True)
         base = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
         arquivo = pasta / f"{base}.jsonl"
@@ -259,12 +312,12 @@ class Historico:
             contador += 1
         return arquivo
 
-    def _escrever(self, entrada: dict) -> None:
+    def _escrever(self, conversa: _Conversa, entrada: dict) -> None:
         try:
-            with open(self._atual, "a", encoding="utf-8") as saida:
+            with open(conversa.arquivo, "a", encoding="utf-8") as saida:
                 saida.write(json.dumps(entrada, ensure_ascii=False) + "\n")
         except OSError as erro:
-            log.warning("Não consegui gravar a conversa em %s: %s", self._atual, erro)
+            log.warning("Não consegui gravar a conversa em %s: %s", conversa.arquivo, erro)
 
     def _ler_indice(self) -> dict[str, str]:
         try:
@@ -276,10 +329,10 @@ class Historico:
             log.warning("Não consegui ler o índice das conversas: %s", erro)
         return {}
 
-    def _indexar(self, sessao: str) -> None:
-        if self._atual is None:
+    def _indexar(self, conversa: _Conversa, sessao: str) -> None:
+        if conversa.arquivo is None:
             return
-        self._indice[sessao] = os.path.relpath(self._atual, self.pasta)
+        self._indice[sessao] = os.path.relpath(conversa.arquivo, self.pasta)
         self._salvar_indice()
 
     def _salvar_indice(self) -> None:

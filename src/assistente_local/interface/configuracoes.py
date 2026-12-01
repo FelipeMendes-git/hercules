@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import copy
 import logging
+import os
 import threading
 
-from PySide6.QtCore import QUrl, Signal
+from PySide6.QtCore import QUrl, Qt, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -24,6 +25,8 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QSpinBox,
+    QTableWidget,
+    QTableWidgetItem,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -34,6 +37,7 @@ from .. import inicializacao, modelos, pronuncia, spotify, voz
 from ..audio import dispositivos
 from . import acoes
 from ..marca import NOME_APP, NOME_ATIVACAO_PADRAO
+from ..memoria_externa import achar_skills
 from ..plataforma import NOME_SISTEMA
 
 ROTULO_VOZ_SISTEMA = "Voz do Windows" if NOME_SISTEMA == "Windows" else "Voz do sistema (eSpeak)"
@@ -119,11 +123,13 @@ class DialogoConfiguracoes(QDialog):
     _saudacao_testada = Signal(str)
     _spotify_atualizado = Signal(str, str)  # (estado, mensagem de erro)
 
-    def __init__(self, cfg: cfgmod.Config, pai=None) -> None:
+    def __init__(self, cfg: cfgmod.Config, pai=None, aprendidas: dict[str, list[str]] | None = None) -> None:
         super().__init__(pai)
         self.setWindowTitle("Configurações")
         self.setMinimumWidth(780)
         self._cfg = copy.deepcopy(cfg)
+        self._aprendidas = {caminho: list(lista) for caminho, lista in (aprendidas or {}).items()}
+        self.grafias_a_esquecer: list[tuple[str, str]] = []  # (pasta do projeto, grafia) que o usuário apagou
         abas = QTabWidget()
         abas.addTab(self._aba_ativacao(), "Ativação")
         abas.addTab(self._aba_saudacao(), "Saudação")
@@ -133,6 +139,9 @@ class DialogoConfiguracoes(QDialog):
         abas.addTab(self._aba_desempenho(), "Desempenho")
         abas.addTab(self._aba_claude(), "Claude")
         abas.addTab(self._aba_projetos(), "Projetos")
+        abas.addTab(self._aba_linhas(), "Linhas")
+        abas.addTab(self._aba_memoria_externa(), "Memória externa")
+        abas.addTab(self._aba_diagnostico(), "Diagnóstico")
         abas.addTab(self._aba_spotify(), "Spotify")
         abas.addTab(self._aba_janela(), "Janela")
         botoes = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
@@ -495,13 +504,350 @@ class DialogoConfiguracoes(QDialog):
         )
         return aba
 
+    def _aba_linhas(self) -> QWidget:
+        """Várias conversas ao mesmo tempo: uma "linha" de trabalho por projeto."""
+        n = self._cfg.linhas
+        aba = QWidget()
+        form = QFormLayout(aba)
+        form.addRow(
+            _dica(
+                f"O {NOME_APP} pode conversar sobre vários projetos ao mesmo tempo: cada projeto tem a sua própria "
+                "conversa com o Claude (uma \"linha\"), que trabalha sozinha enquanto você fala de outra coisa."
+            )
+        )
+        self._max_linhas = _numero(1, 8, n.max_paralelas, 1, 0, " linhas")
+        self._max_linhas.setToolTip(
+            "Quantos projetos podem ter o Claude Code aberto ao mesmo tempo (cada um é um processo e usa memória). "
+            "Com 1, ao abrir outro projeto o anterior descansa, como antes."
+        )
+        self._memoria_minima = _numero(0, 8, n.memoria_minima_gib, 0.5, 1, " GiB")
+        self._memoria_minima.setToolTip(
+            "Se a memória livre do computador ficar abaixo disso, o app não abre outra linha: fecha a mais parada."
+        )
+        self._descansar_linha = _numero(0, 240, n.descansar_inativa_min, 5, 0, " min")
+        self._descansar_linha.setToolTip(
+            "Um projeto parado há tanto tempo fecha o processo do Claude Code dele (a conversa continua e volta "
+            "quando você falar dele). 0 = nunca."
+        )
+        self._fundo_ao_terminar = _combo(
+            [
+                ("falar", "Falar na hora, dizendo de qual projeto é"),
+                ("avisar", "Só avisar (\"o Kreux respondeu\") e eu pergunto depois"),
+                ("silencio", "Silêncio: só um som e a marca de resposta nova"),
+            ],
+            n.fundo_ao_terminar,
+        )
+        self._falar_nome_projeto = QCheckBox("Dizer o nome do projeto antes da resposta de um projeto em segundo plano")
+        self._falar_nome_projeto.setChecked(n.falar_nome_do_projeto)
+        self._fila_aprovacao = _numero(0, 120, n.aprovacao_fila_max_min, 1, 0, " min")
+        self._fila_aprovacao.setToolTip(
+            "Quando vários projetos pedem permissão ao mesmo tempo, as perguntas esperam a vez. Uma que fique esperando "
+            "tanto tempo na fila sem resposta é recusada. 0 = espera sem limite."
+        )
+        self._resumir_a_partir = _numero(0, 10, n.resumir_a_partir_de, 1, 0, " respostas")
+        self._resumir_a_partir.setToolTip(
+            "Com tantas respostas de projetos em segundo plano esperando para falar, em vez de ler uma por uma "
+            "o app diz quais terminaram e pergunta se você quer ouvir. 0 = ler todas."
+        )
+        form.addRow("Projetos ao mesmo tempo", self._max_linhas)
+        form.addRow("Memória livre mínima", self._memoria_minima)
+        form.addRow("Descansar um projeto parado após", self._descansar_linha)
+        form.addRow("Quando um projeto em segundo plano termina", self._fundo_ao_terminar)
+        form.addRow("", self._falar_nome_projeto)
+        form.addRow("Resumir quando acumular", self._resumir_a_partir)
+        form.addRow("Permissão esperando na fila", self._fila_aprovacao)
+
+        # Contexto: a conversa de cada projeto é renovada antes de encher (e custar caro)
+        self._renovar_pct = _numero(0, 95, n.renovar_acima_pct, 5, 0, " %")
+        self._renovar_pct.setToolTip(
+            "Quando a conversa de um projeto usa tanto do contexto, o app pede um resumo, fecha a sessão e abre outra "
+            "só com o resumo. Conversa cheia custa mais a cada resposta. 0 = nunca renovar por tamanho."
+        )
+        self._renovar_inativa = _numero(0, 600, n.renovar_inativa_min, 5, 0, " min")
+        self._renovar_inativa.setToolTip(
+            "Um projeto parado tanto tempo e com a conversa grande não retoma a conversa antiga (o cache já expirou e "
+            "retomar custaria o preço cheio): começa uma nova, com o resumo. 0 = sempre retomar."
+        )
+        self._renovar_min_tokens = _numero(0, 500000, n.renovar_min_tokens, 5000, 0, " tokens")
+        self._renovar_min_tokens.setToolTip("Conversas menores que isso nunca são renovadas: retomar sai barato.")
+        self._modelo_geral = _combo(
+            [("", "O mesmo do app")] + [(valor, texto) for valor, texto in _MODELOS if valor], n.modelo_linha_geral
+        )
+        self._modelo_geral.setToolTip("O modelo da conversa geral (Área livre), onde ficam as perguntas soltas.")
+        self._subagentes = QCheckBox("Pedir ao Claude que use subagentes para ler muita coisa (mantém a conversa curta)")
+        self._subagentes.setChecked(n.subagentes_para_leitura)
+        form.addRow(_dica("Contexto das conversas"))
+        form.addRow("Renovar ao usar", self._renovar_pct)
+        form.addRow("Renovar se ficar parado", self._renovar_inativa)
+        form.addRow("Só renovar acima de", self._renovar_min_tokens)
+        form.addRow("Modelo da conversa geral", self._modelo_geral)
+        form.addRow("", self._subagentes)
+
+        self._linha_musica = QCheckBox("Pedidos para tocar música vão para uma conversa própria (não esperam o projeto)")
+        self._linha_musica.setChecked(n.linha_de_musica)
+        self._linha_musica.setToolTip(
+            "\"Toque a música X\" ou \"coloca uma música no Spotify\" não esperam o projeto em que você está trabalhando "
+            "e não gastam o contexto dele. Pausar, pular e volume continuam resolvidos pelo app, na hora."
+        )
+        self._modelo_musica = _combo(
+            [("", "O mesmo do app")] + [(valor, texto) for valor, texto in _MODELOS if valor], n.modelo_musica
+        )
+        self._modelo_musica.setToolTip("O modelo da conversa de música: um mais leve responde mais rápido e gasta menos.")
+        form.addRow("", self._linha_musica)
+        form.addRow("Modelo da conversa de música", self._modelo_musica)
+
+        # Para onde vai cada pedido
+        self._rotear_assunto = QCheckBox("Adivinhar o projeto pelo assunto, quando eu não disser o nome")
+        self._rotear_assunto.setChecked(n.rotear_por_assunto)
+        self._perguntar_duvida = QCheckBox("Perguntar (\"é o Kreux?\") quando não tiver certeza do projeto")
+        self._perguntar_duvida.setChecked(n.perguntar_quando_duvida)
+        self._sem_pista = _combo(
+            [("foco", "Vai para o projeto em que eu estava falando"), ("geral", "Vai para a conversa geral (Área livre)")],
+            n.sem_pista,
+        )
+        self._similaridade_nome = _numero(0.5, 0.95, n.similaridade_nome_minima, 0.02, 2)
+        self._similaridade_nome.setToolTip(
+            "Quanto o nome que eu falei precisa soar parecido com o do projeto. Menor aceita mais variações "
+            "(\"Creus\" para Kreux), mas erra mais."
+        )
+        self._aprender_grafias = QCheckBox("Aprender sozinho como eu falo o nome de um projeto (quando eu confirmo)")
+        self._aprender_grafias.setChecked(n.aprender_grafias)
+        form.addRow(_dica("Para onde vai o que eu falo"))
+        form.addRow("", self._rotear_assunto)
+        form.addRow("", self._perguntar_duvida)
+        form.addRow("Pedido sem pista de projeto", self._sem_pista)
+        form.addRow("Semelhança mínima do nome", self._similaridade_nome)
+        form.addRow("", self._aprender_grafias)
+        form.addRow(self._tabela_de_nomes())
+        return aba
+
+    def _aba_memoria_externa(self) -> QWidget:
+        """Opcional: o agente de cada projeto chama uma skill sua para guardar o contexto (ex.: o segundo cérebro)."""
+        m = self._cfg.memoria_externa
+        aba = QWidget()
+        form = QFormLayout(aba)
+        form.addRow(
+            _dica(
+                "Guarda o contexto das conversas numa memória fora do app, usando uma skill que você já tem "
+                "(por exemplo, a do segundo cérebro). Quem registra é o próprio Claude de cada projeto, chamando a "
+                "skill; o app só diz de qual projeto é e por quê. Onde guardar é decisão da skill. Cada registro "
+                "gasta uma resposta curta do Claude."
+            )
+        )
+        self._mem_ligada = QCheckBox("Ligar a memória externa")
+        self._mem_ligada.setChecked(m.ligada)
+        self._mem_skill = QLineEdit(m.skill)
+        self._mem_skill.setPlaceholderText("nome da skill, como aparece no Claude Code (ex.: segundo-cerebro)")
+        verificar = QPushButton("Verificar")
+        verificar.clicked.connect(self._verificar_skill)
+        self._mem_verificacao = _dica("")
+        linha_skill = QHBoxLayout()
+        linha_skill.addWidget(self._mem_skill, 1)
+        linha_skill.addWidget(verificar)
+        self._mem_renovar = QCheckBox("Quando a conversa de um projeto for renovada (ficou grande ou parada)")
+        self._mem_renovar.setChecked("renovar" in m.quando)
+        self._mem_fechar = QCheckBox("Ao fechar o app")
+        self._mem_fechar.setChecked("fechar_app" in m.quando)
+        self._mem_parada = QCheckBox("Quando um projeto ficar parado (antes de fechar o Claude Code dele)")
+        self._mem_parada.setChecked("linha_inativa" in m.quando)
+        self._mem_pasta = QLineEdit(m.pasta_extra)
+        self._mem_pasta.setPlaceholderText("a pasta onde a skill guarda as notas (por exemplo, o cofre do Obsidian)")
+        self._mem_pasta.setToolTip(
+            "O Claude pode ler e escrever nesta pasta, só durante o registro, sem perguntar. Comandos de terminal "
+            "(como git) continuam pedindo a sua permissão."
+        )
+        escolher = QPushButton("Escolher…")
+        escolher.clicked.connect(self._escolher_pasta_memoria)
+        linha_pasta = QHBoxLayout()
+        linha_pasta.addWidget(self._mem_pasta, 1)
+        linha_pasta.addWidget(escolher)
+        self._mem_instrucao = QPlainTextEdit(m.instrucao)
+        self._mem_instrucao.setPlaceholderText("vazio = o texto padrão (pede à skill para registrar e responder em uma linha)")
+        self._mem_instrucao.setFixedHeight(80)
+        self._mem_instrucao.setToolTip("Dá para usar {skill}, {projeto}, {caminho} e {motivo} no texto.")
+        self._mem_espera = _numero(20, 900, m.espera_max_s, 10, 0, " s")
+        self._mem_espera.setToolTip("O registro nunca passa disso: depois o app segue (e fecha) sem esperar.")
+        form.addRow("", self._mem_ligada)
+        form.addRow("Skill", linha_skill)
+        form.addRow("", self._mem_verificacao)
+        form.addRow("Quando registrar", self._mem_renovar)
+        form.addRow("", self._mem_fechar)
+        form.addRow("", self._mem_parada)
+        form.addRow("Pasta das notas", linha_pasta)
+        form.addRow("Tempo máximo por registro", self._mem_espera)
+        form.addRow("Instrução (avançado)", self._mem_instrucao)
+        return aba
+
+    def _aba_diagnostico(self) -> QWidget:
+        """Modo diagnóstico: grava tempos e acontecimentos para achar gargalos e ver o que ficou bom."""
+        d = self._cfg.diagnostico
+        aba = QWidget()
+        coluna = QVBoxLayout(aba)
+        coluna.addWidget(
+            _dica(
+                "Ligado, o app grava (em dados\\diagnostico) quanto demora cada etapa: reconhecimento de voz, escolha "
+                "do projeto, abrir cada conversa, o Claude responder, a voz falar, permissões, memória e travadas do "
+                "app. Use por um período e depois gere o relatório: ele mostra o que foi bem e o que precisa melhorar. "
+                "Nada sai do computador."
+            )
+        )
+        self._diag_ligado = QCheckBox("Ligar o modo diagnóstico")
+        self._diag_ligado.setChecked(d.ligado)
+        self._diag_textos = QCheckBox("Gravar também o começo do que foi falado e pedido (por padrão só entram os tempos)")
+        self._diag_textos.setChecked(d.gravar_textos)
+        coluna.addWidget(self._diag_ligado)
+        coluna.addWidget(self._diag_textos)
+        form = QFormLayout()
+        self._diag_intervalo = _numero(2, 120, d.intervalo_amostra_s, 1, 0, " s")
+        self._diag_intervalo.setToolTip("De quanto em quanto tempo o app mede memória, processos e travadas.")
+        form.addRow("Medir os recursos a cada", self._diag_intervalo)
+        coluna.addLayout(form)
+        coluna.addWidget(
+            _dica(
+                "Durante o teste: diga \"marca isso\" (ou \"anota um problema: ...\"), use Ctrl+Shift+M ou o menu da "
+                "bolinha para marcar um momento ruim ou bom. O relatório mostra o que aconteceu em volta de cada marca."
+            )
+        )
+        botoes = QHBoxLayout()
+        relatorio = QPushButton("Gerar relatório do último período")
+        relatorio_tudo = QPushButton("Relatório de tudo")
+        pasta = QPushButton("Abrir a pasta dos registros")
+        apagar = QPushButton("Apagar os registros")
+        relatorio.clicked.connect(lambda: self._gerar_relatorio(False))
+        relatorio_tudo.clicked.connect(lambda: self._gerar_relatorio(True))
+        pasta.clicked.connect(self._abrir_pasta_diagnostico)
+        apagar.clicked.connect(self._apagar_registros)
+        for botao in (relatorio, relatorio_tudo, pasta, apagar):
+            botoes.addWidget(botao)
+        botoes.addStretch(1)
+        coluna.addLayout(botoes)
+        self._diag_situacao = _dica("")
+        coluna.addWidget(self._diag_situacao)
+        coluna.addStretch(1)
+        return aba
+
+    def _gerar_relatorio(self, tudo: bool) -> None:
+        from .. import diagnostico
+
+        texto, destino = diagnostico.gerar_relatorio(tudo)
+        if destino is None:
+            self._diag_situacao.setText("Ainda não há registros. Ligue o modo diagnóstico, salve e use o app por um tempo.")
+            return
+        self._diag_situacao.setText(f"Relatório salvo em {destino}")
+        acoes.abrir(str(destino))
+
+    def _abrir_pasta_diagnostico(self) -> None:
+        from .. import diagnostico
+
+        pasta = diagnostico.pasta_registros()
+        pasta.mkdir(parents=True, exist_ok=True)
+        acoes.abrir(str(pasta))
+
+    def _apagar_registros(self) -> None:
+        from .. import diagnostico
+
+        arquivos = diagnostico.arquivos_de_registro()
+        if not arquivos:
+            self._diag_situacao.setText("Não há registros para apagar.")
+            return
+        resposta = QMessageBox.question(
+            self, "Apagar registros", f"Apagar {len(arquivos)} arquivo(s) de diagnóstico? Isso não dá para desfazer."
+        )
+        if resposta != QMessageBox.StandardButton.Yes:
+            return
+        atual = diagnostico.arquivo_atual()
+        for arquivo in [*arquivos, *diagnostico.pasta_registros().glob("relatorio-*.md")]:
+            if atual is not None and arquivo == atual:
+                continue  # o que está sendo gravado agora fica
+            try:
+                arquivo.unlink()
+            except OSError:
+                pass
+        self._diag_situacao.setText("Registros apagados.")
+
+    def _verificar_skill(self) -> None:
+        """Confere se o nome é de uma skill que o Claude Code enxerga neste PC (não bloqueia se não achar)."""
+        nome = self._mem_skill.text().strip()
+        if not nome:
+            self._mem_verificacao.setText("Escreva o nome da skill.")
+            return
+        achadas = achar_skills([p.caminho for p in cfgmod.projetos_disponiveis(self._cfg)])
+        if nome in achadas:
+            self._mem_verificacao.setText(f"Achei a skill \"{nome}\": {achadas[nome]}")
+        else:
+            semelhantes = [n for n in achadas if nome.lower() in n.lower() or n.lower() in nome.lower()][:5]
+            dica = " Parecidas: " + ", ".join(semelhantes) + "." if semelhantes else ""
+            self._mem_verificacao.setText(
+                f"Não achei \"{nome}\" nas pastas de skills deste PC.{dica} Pode ser uma skill de plugin com outro "
+                "caminho: se for, é só deixar assim."
+            )
+
+    def _escolher_pasta_memoria(self) -> None:
+        pasta = QFileDialog.getExistingDirectory(self, "Pasta onde a skill guarda as notas")
+        if pasta:
+            self._mem_pasta.setText(pasta.replace("/", "\\") if NOME_SISTEMA == "Windows" else pasta)
+
+    def _tabela_de_nomes(self) -> QWidget:
+        """Como cada projeto é falado: grafias extras (editável) e as que o app aprendeu (só leitura, dá para apagar)."""
+        quadro = QWidget()
+        coluna = QVBoxLayout(quadro)
+        coluna.setContentsMargins(0, 8, 0, 0)
+        coluna.addWidget(
+            _dica(
+                "Como eu falo o nome de cada projeto. Em \"Outras grafias\", escreva do jeito que o reconhecimento "
+                "costuma entender, separado por vírgula. As aprendidas vêm das vezes em que você confirmou."
+            )
+        )
+        projetos = [p for p in cfgmod.projetos_disponiveis(self._cfg)]
+        self._projetos_tabela = projetos
+        self._tabela = QTableWidget(len(projetos), 3)
+        self._tabela.setHorizontalHeaderLabels(["Projeto", "Outras grafias", "Aprendidas"])
+        self._tabela.verticalHeader().setVisible(False)
+        self._tabela.horizontalHeader().setStretchLastSection(True)
+        self._tabela.setMinimumHeight(150)
+        for i, projeto in enumerate(projetos):
+            nome = QTableWidgetItem(projeto.nome)
+            nome.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            nome.setToolTip(projeto.caminho)
+            self._tabela.setItem(i, 0, nome)
+            self._tabela.setItem(i, 1, QTableWidgetItem(_juntar(projeto.apelidos)))
+            aprendidas = QTableWidgetItem(self._texto_aprendidas(projeto.caminho))
+            aprendidas.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            self._tabela.setItem(i, 2, aprendidas)
+        self._tabela.resizeColumnToContents(0)
+        coluna.addWidget(self._tabela)
+        esquecer = QPushButton("Esquecer as grafias aprendidas do projeto selecionado")
+        esquecer.clicked.connect(self._esquecer_do_selecionado)
+        coluna.addWidget(esquecer)
+        return quadro
+
+    def _texto_aprendidas(self, caminho: str) -> str:
+        chave = cfgmod._chave(caminho)
+        for original, lista in self._aprendidas.items():
+            if cfgmod._chave(original) == chave:
+                return _juntar(lista)
+        return ""
+
+    def _esquecer_do_selecionado(self) -> None:
+        linha = self._tabela.currentRow()
+        if linha < 0:
+            return
+        projeto = self._projetos_tabela[linha]
+        chave = cfgmod._chave(projeto.caminho)
+        for original in list(self._aprendidas):
+            if cfgmod._chave(original) == chave:
+                for grafia in self._aprendidas.pop(original):
+                    self.grafias_a_esquecer.append((original, grafia))
+        self._tabela.item(linha, 2).setText("")
+
     def _aba_projetos(self) -> QWidget:
         p = self._cfg.projetos
         aba = QWidget()
         coluna = QVBoxLayout(aba)
         coluna.addWidget(_dica("Cada subpasta destas pastas vira um projeto que dá para escolher por voz ou na lista."))
         self._raizes = QListWidget()
-        self._raizes.addItems(p.pastas_raiz)
+        self._raizes_guardadas = list(p.pastas_raiz)  # inclui as do outro sistema: voltam intactas ao salvar
+        self._raizes.addItems(cfgmod.do_sistema(p.pastas_raiz))
         coluna.addWidget(self._raizes)
         botoes = QHBoxLayout()
         adicionar = QPushButton("Adicionar pasta…")
@@ -653,7 +999,7 @@ class DialogoConfiguracoes(QDialog):
     def _adicionar_raiz(self) -> None:
         pasta = QFileDialog.getExistingDirectory(self, "Escolha uma pasta de projetos")
         if pasta:
-            self._raizes.addItem(pasta.replace("/", "\\"))
+            self._raizes.addItem(os.path.normpath(pasta))  # as barras do próprio sistema (no Linux não vira "\")
 
     def _ler_voz(self) -> cfgmod.Voz:
         return cfgmod.Voz(
@@ -724,10 +1070,58 @@ class DialogoConfiguracoes(QDialog):
         c.claude.respostas_resumidas = self._resumir.isChecked()
         c.claude.tempo_aprovacao_s = float(self._tempo_aprovacao.value())
         c.claude.instrucoes_extras = self._extras.toPlainText().strip()
-        c.projetos.pastas_raiz = [self._raizes.item(i).text() for i in range(self._raizes.count())]
+        c.projetos.pastas_raiz = cfgmod.mesclar_do_sistema(
+            self._raizes_guardadas, [self._raizes.item(i).text() for i in range(self._raizes.count())]
+        )
         c.projetos.ignorar = _separar(self._ignorar.text())
         c.projetos.comecar_sem_projeto = self._sem_projeto.isChecked()
         c.projetos.projeto_inicial = self._projeto_inicial.text().strip()
+        c.diagnostico.ligado = self._diag_ligado.isChecked()
+        c.diagnostico.gravar_textos = self._diag_textos.isChecked()
+        c.diagnostico.intervalo_amostra_s = float(self._diag_intervalo.value())
+        c.memoria_externa.ligada = self._mem_ligada.isChecked()
+        c.memoria_externa.skill = self._mem_skill.text().strip()
+        c.memoria_externa.quando = [
+            nome
+            for nome, caixa in (("renovar", self._mem_renovar), ("fechar_app", self._mem_fechar), ("linha_inativa", self._mem_parada))
+            if caixa.isChecked()
+        ]
+        c.memoria_externa.pasta_extra = self._mem_pasta.text().strip()
+        c.memoria_externa.instrucao = self._mem_instrucao.toPlainText().strip()
+        c.memoria_externa.espera_max_s = float(self._mem_espera.value())
+        c.linhas.max_paralelas = int(self._max_linhas.value())
+        c.linhas.memoria_minima_gib = float(self._memoria_minima.value())
+        c.linhas.descansar_inativa_min = float(self._descansar_linha.value())
+        c.linhas.fundo_ao_terminar = self._fundo_ao_terminar.currentData()
+        c.linhas.falar_nome_do_projeto = self._falar_nome_projeto.isChecked()
+        c.linhas.resumir_a_partir_de = int(self._resumir_a_partir.value())
+        c.linhas.aprovacao_fila_max_min = float(self._fila_aprovacao.value())
+        c.linhas.renovar_acima_pct = float(self._renovar_pct.value())
+        c.linhas.renovar_inativa_min = float(self._renovar_inativa.value())
+        c.linhas.renovar_min_tokens = int(self._renovar_min_tokens.value())
+        c.linhas.modelo_linha_geral = self._modelo_geral.currentData() or ""
+        c.linhas.subagentes_para_leitura = self._subagentes.isChecked()
+        c.linhas.linha_de_musica = self._linha_musica.isChecked()
+        c.linhas.modelo_musica = self._modelo_musica.currentData() or ""
+        c.linhas.rotear_por_assunto = self._rotear_assunto.isChecked()
+        c.linhas.perguntar_quando_duvida = self._perguntar_duvida.isChecked()
+        c.linhas.sem_pista = self._sem_pista.currentData()
+        c.linhas.similaridade_nome_minima = float(self._similaridade_nome.value())
+        c.linhas.aprender_grafias = self._aprender_grafias.isChecked()
+        for i, projeto in enumerate(self._projetos_tabela):
+            apelidos = _separar(self._tabela.item(i, 1).text())
+            existente = next(
+                (
+                    p for p in c.projetos.lista
+                    if cfgmod.caminho_e_deste_sistema(p.caminho)
+                    and cfgmod._chave(cfgmod.expandir_caminho(p.caminho)) == cfgmod._chave(projeto.caminho)
+                ),
+                None,
+            )
+            if existente is not None:
+                existente.apelidos = apelidos
+            elif apelidos:
+                c.projetos.lista.append(cfgmod.Projeto(projeto.nome, projeto.caminho, apelidos))
         c.interface.tema = self._tema.currentData()
         c.interface.iniciar_minimizado = self._minimizado.isChecked()
         c.interface.fechar_para_bandeja = self._bandeja.isChecked()

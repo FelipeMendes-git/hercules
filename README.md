@@ -389,7 +389,10 @@ token. Para revogar de vez, remova o app em spotify.com → Conta → Apps.
 **Pelo terminal** (equivalente à aba): `node integracoes\spotify\server.mjs login | logout | status`.
 
 **Limites e problemas comuns.**
-- *"Nenhum dispositivo ativo"*: abra o Spotify no PC e dê play em qualquer faixa uma vez.
+- *Spotify fechado ou parado*: o servidor abre o Spotify sozinho (app ou, se já estiver aberto, a aba do navegador) e
+  **espera até 45 s** ele aparecer como dispositivo; se estiver aberto mas sem tocar, transfere a reprodução para ele.
+  Só se nada aparecer ele avisa quanto esperou. Dá para mudar a espera com a variável `SPOTIFY_ESPERA_MS`. A
+  ferramenta `spotify_devices` lista o que o Spotify enxerga. Funciona no Windows, no Linux e no macOS.
 - *Erro 403*: conta sem Premium.
 - Um app do Spotify em "Development mode" só funciona para a conta dona dele e para quem você adicionar
   em **User Management** no painel (até 5 pessoas).
@@ -407,6 +410,71 @@ Apareceu um termo falado errado? Ponha em `dados\pronuncia.toml` (⚙ → Voz �
 pronúncia**): `"kubectl" = "cube contrôl"`. Vale na próxima frase, sem reiniciar. Acentos marcam a
 sílaba forte; não deixe uma vogal acentuada sozinha ("í" seria lido "i agudo"). Para desligar um termo
 do padrão, deixe vazio: `"site" = ""`.
+
+## Várias conversas ao mesmo tempo
+
+O Hércules não fica preso a uma conversa por vez. Cada projeto tem a **sua própria conversa com o Claude**
+(uma "linha"), que trabalha sozinha enquanto você fala de outra coisa:
+
+- **Falar de dois projetos ao mesmo tempo.** Diga "Hércules, **no projeto Kreux**, arruma o login" e, em
+  seguida, "no Enbala, roda os testes": cada um vai para a conversa do seu projeto, sem esperar o outro
+  terminar. O projeto em que você estava falando continua sendo o **foco**; clique em outro projeto na barra
+  lateral (ou diga só o nome dele) para passar o foco.
+- **Ele acerta o nome pelo som.** O reconhecimento escreve "Creus" e o projeto é "Kreux": não faz diferença.
+  Se ele ficar na dúvida, pergunta ("É o Kreux?") e, quando você confirma, **aprende** esse jeito de escrever.
+  Sem dizer o nome, ele tenta adivinhar pelo assunto (olha os arquivos, o README e o que você pediu ali).
+  Os jeitos de escrever ficam em **⚙ → Linhas**.
+- **Música e volume** não esperam ninguém. Pausar, pular e volume o app resolve na hora. Pedidos para **tocar** algo
+  ("toque a música X", "coloca uma música no Spotify") vão para uma **conversa própria de música**, leve (modelo e
+  esforço menores, em **⚙ → Linhas**), que roda em paralelo: o projeto em que você está trabalhando não precisa
+  terminar antes e o contexto dele não é gasto com música. Se disser o projeto ("no projeto X, toca..."), vai para ele.
+- **Projetos que o app conhece:** os das pastas em **⚙ → Projetos** e também todos em que você já conversou. Sem
+  isso o app não consegue achar o projeto pelo nome nem pelo assunto, e todo pedido cai no projeto em foco.
+- **Uma voz só, em ordem.** As respostas não se atropelam: a do projeto em foco fala primeiro, as de outros
+  projetos começam com o nome ("No Enbala: ...") e, se muitas acumularem, ele diz quais terminaram e pergunta
+  se você quer ouvir. Falar por cima sempre tem prioridade. Em **⚙ → Linhas** dá para escolher se um projeto
+  em segundo plano **fala na hora**, **só avisa** ("o Enbala respondeu") ou fica em silêncio; depois é só
+  perguntar "o que o Enbala respondeu?" ou "o que chegou?".
+- **Permissões em fila.** Se dois projetos pedirem permissão ao mesmo tempo, as perguntas esperam a vez; a
+  que está sendo perguntada por voz aparece marcada, e uma **caixa em cima da conversa** mostra as dos outros
+  projetos, com botões.
+- **Estado de cada projeto na barra lateral:** ● pronto, ◉ trabalhando, ▲ esperando você, ○ em repouso,
+  ✉ resposta nova. No **⋯** do projeto: falar com ele, parar, liberar memória e renovar o contexto.
+- **Memória do computador.** Cada conversa aberta é um processo do Claude Code, então o app abre **no máximo 3
+  ao mesmo tempo** (mude em **⚙ → Linhas**; com 1 volta a ser uma conversa por vez) e fecha a mais parada
+  quando a memória livre fica baixa. A conversa não se perde: volta quando você falar do projeto.
+
+### Conversa cheia custa caro: renovação do contexto
+
+Quanto maior a conversa, mais cada resposta custa. Por isso o app mede quanto do contexto cada projeto já usou
+(a porcentagem aparece na barra lateral) e, **antes de encher** (por padrão, a 55%), pede ao Claude um resumo,
+fecha a sessão e abre outra que começa só com esse resumo: a conversa na tela continua a mesma, só mais leve.
+Um projeto parado por muito tempo com a conversa grande também recomeça assim, em vez de retomar a antiga. Os
+limites estão em **⚙ → Linhas**. Também dá para pedir: "Hércules, renova o contexto".
+
+### Memória externa (opcional)
+
+Desligada por padrão, em **⚙ → Memória externa**. Você informa o nome de uma **skill sua** (por exemplo, a do
+segundo cérebro) e, ao renovar a conversa de um projeto, ao fechar o app ou quando um projeto ficar parado, o
+próprio Claude daquele projeto chama a skill para registrar o contexto. Onde guardar (o hub do projeto, o
+registro global...) é decisão da skill: o app só diz de qual projeto é e por quê. Você pode indicar a **pasta
+das notas** (o cofre) para a skill escrever nela sem perguntar; comandos de terminal, como o `git`, continuam
+pedindo a sua permissão. Uma falha ou demora nunca impede a renovação nem o fechamento do app.
+
+## Modo diagnóstico (para um período de testes)
+
+Em **⚙ → Diagnóstico** (ou abrindo com `hercules --diagnostico`) o app passa a gravar, em `dados\diagnostico\`, quanto
+demora cada etapa: reconhecimento de voz, escolha do projeto, abrir cada conversa, o Claude responder, a voz
+falar, permissões, renovação de contexto, memória externa, uso de memória do computador e **travadas do próprio
+app**. O log (`dados\logs\app.log`) também fica detalhado. Por padrão **não grava o que foi falado**, só tempos e
+tamanhos (dá para ligar "gravar também o começo do que foi falado e pedido"). Nada sai do computador.
+
+- **Marque os momentos:** diga "Hércules, **marca isso**" (ou "anota um problema: demorou muito"), use
+  **Ctrl+Shift+M** ou "Marcar este momento" no menu da bolinha/bandeja. O relatório mostra o que aconteceu em volta.
+- **Gere o relatório** em **⚙ → Diagnóstico → Gerar relatório** (abre um arquivo `.md`), ou no terminal:
+  `.venv\Scripts\python -m assistente_local.diagnostico` (`--tudo` junta todos os períodos).
+- O relatório traz os tempos (mediana, 95% e maior), para onde foi cada pedido, memória e processos, as suas
+  marcas, os avisos e erros do log e duas listas: **o que foi bem** e **o que melhorar**, com sugestões de ajuste.
 
 ## Arquivos, caminhos e texto
 
@@ -438,7 +506,9 @@ do padrão, deixe vazio: `"site" = ""`.
 |---|---|
 | `dados\config.toml` | configuração (também editável pela janela ⚙) |
 | `dados\pronuncia.toml` | o seu dicionário de pronúncia (⚙ → Voz → Abrir dicionário de pronúncia) |
-| `dados\estado.json` | projeto atual e conversa de cada projeto |
+| `dados\estado.json` | projeto atual, conversa de cada projeto, grafias de nomes que o app aprendeu e últimos pedidos |
+| `dados\fichas\` | o resumo de cada projeto (para renovar a conversa) |
+| `dados\diagnostico\` | registros e relatórios do modo diagnóstico |
 | `dados\conversas\` | histórico das conversas |
 | `dados\modelos\` | modelos de voz e de reconhecimento |
 | `dados\logs\app.log` | registro do que aconteceu (para diagnosticar problemas) |
@@ -514,6 +584,12 @@ powershell -ExecutionPolicy Bypass -File scripts\instalar.ps1
 | `audio/` | microfone, detecção de voz, corte em falas, reprodução e sons |
 | `reconhecimento.py`, `voz.py`, `modelos.py`, `cuda.py` | Whisper, Kokoro/voz do Windows, downloads e CUDA |
 | `historico.py`, `estado.py`, `config.py` | conversas salvas, estado e configuração |
+| `linha.py` | as linhas de trabalho: uma conversa do Claude Code por projeto, todas ao mesmo tempo |
+| `roteador.py`, `foneticas.py`, `vocabulario.py`, `leitura.py` | para qual projeto vai cada pedido (pelo nome falado, pelo som e pelo assunto) e a leitura do que ficou guardado |
+| `arbitro.py` | a voz única: ordem e prioridade quando vários projetos têm o que dizer |
+| `ficha.py` | o resumo de cada projeto, usado para renovar a conversa antes de ela encher |
+| `memoria_externa.py` | o registro do contexto por uma skill sua (opcional) |
+| `diagnostico.py` | o modo diagnóstico: registro de tempos e o relatório de gargalos |
 | `spotify.py` e `integracoes/spotify/` | integração com o Spotify: passos da aba Spotify (instalar, registrar, conectar) e o servidor MCP em Node |
 | `inicializacao.py` | iniciar com o Windows (chave Run do usuário) |
 | `interface/` | janela (PySide6), bolinha flutuante (`janela_compacta.py`) e bolha (`orbe.py`), conversa, conversas salvas, configurações e bandeja |
